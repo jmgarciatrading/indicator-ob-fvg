@@ -45,3 +45,5 @@ La detección HTF y LTF usa solo velas ya cerradas. Las temporalidades superiore
 ## Visual
 
 Colores de relleno y borde, separados por HTF/LTF, tipo de array y dirección. Estilo de borde sólido, punteado o discontinuo, y ancho de borde independiente para HTF y LTF. El EQ se puede marcar en HTF y en LTF, con color, estilo y grosor propios. Con `Show labels` activo, el nombre del array queda dentro de la caja, alineado a la derecha, y se mueve con el borde derecho cuando la caja se extiende.
+
+`HTF max visible arrays` y `LTF max visible arrays` limitan cuántos arrays quedan dibujados en cada slot, después de los filtros de tipo, MSS/BOS, mitigación y encadenamiento. El valor por defecto es 10 y `1` deja solo el más reciente. Los arrays que quedan fuera del cupo pierden la caja y el EQ, pero siguen guardados para detectar IFVG y retests HTF.

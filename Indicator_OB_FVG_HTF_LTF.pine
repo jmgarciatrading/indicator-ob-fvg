@@ -19,7 +19,7 @@ const int SLOT_HTF2 = 1
 const int SLOT_LTF1 = 2
 const int SLOT_LTF2 = 3
 const int HIST_CAP = 80
-const int ZONE_CAP = 40
+const int ZONE_CAP = 80
 const int RETEST_CAP = 80
 
 // ───────────────────────────────────────────────
@@ -78,7 +78,10 @@ int htfBorderWidth = input.int(2, "HTF border width", minval = 1, maxval = 5, gr
 int ltfBorderWidth = input.int(1, "LTF border width", minval = 1, maxval = 5, group = GRP_BOX)
 bool hideMitigated = input.bool(false, "Hide mitigated arrays", group = GRP_BOX)
 bool showLabels = input.bool(true, "Show labels", group = GRP_BOX)
-int maxDrawPerSlot = input.int(12, "Max drawn arrays per timeframe", minval = 1, maxval = 40, group = GRP_BOX)
+int htfMaxVisible = input.int(10, "HTF max visible arrays", minval = 1, maxval = 50, group = GRP_BOX,
+     tooltip = "How many HTF arrays stay drawn on each HTF slot after type, MSS/BOS, mitigation, and chain filters. 1 keeps only the newest visible array. Older arrays stay stored for IFVG and HTF retests, but their boxes and EQ lines are removed.")
+int ltfMaxVisible = input.int(10, "LTF max visible arrays", minval = 1, maxval = 50, group = GRP_BOX,
+     tooltip = "How many LTF arrays stay drawn on each LTF slot after type, MSS/BOS, mitigation, and chain filters. 1 keeps only the newest visible array. Older arrays stay stored for IFVG detection, but their boxes and EQ lines are removed.")
 
 string GRP_EXT = "Extension"
 bool extendUntilMitigated = input.bool(false, "Extend until mitigated", group = GRP_EXT,
@@ -722,6 +725,9 @@ f_erText(Engine eng, bool slotOk, bool apply) =>
             txt := txt + " off"
     txt
 
+f_maxVisible(int slot) =>
+    f_isHtfSlot(slot) ? htfMaxVisible : ltfMaxVisible
+
 f_zoneVisible(Zone zone) =>
     bool kindOn = f_kindEnabled(zone.slot, zone.kind)
     bool structOn = not f_requireStruct(zone.slot) or zone.structureOk
@@ -743,7 +749,7 @@ method updateFixedEnd(Engine eng, int extendBars) =>
     eng
 
 method drawZone(Zone zone, int drawnCount) =>
-    bool visible = f_zoneVisible(zone) and drawnCount < maxDrawPerSlot
+    bool visible = f_zoneVisible(zone) and drawnCount < f_maxVisible(zone.slot)
     if not visible
         zone.deleteZoneDrawings()
     else
@@ -816,7 +822,9 @@ method renderEngine(Engine eng) =>
     if zc > 0
         for i = zc - 1 to 0
             Zone zone = array.get(eng.zones, i)
-            if f_zoneVisible(zone) and drawn < maxDrawPerSlot
+            // Count only arrays that already passed the display filters, newest first.
+            // Hidden arrays stay in memory so IFVG inversion and HTF retests still see them.
+            if f_zoneVisible(zone) and drawn < f_maxVisible(zone.slot)
                 zone.drawZone(drawn)
                 drawn += 1
             else
