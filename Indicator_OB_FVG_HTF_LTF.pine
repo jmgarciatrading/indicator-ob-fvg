@@ -989,22 +989,24 @@ method drawZone(Zone zone, int drawnCount) =>
             color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
             int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : f_isExecSlot(zone.slot) ? execBorderWidth : ltfBorderWidth
             if na(zone.retestLine)
-                zone.retestLine := line.new(zone.retestTime, zone.retestPrice, rightEdge, zone.retestPrice, xloc = xloc.bar_time,
+                zone.retestLine := line.new(zone.leftTime, zone.retestPrice, zone.retestTime, zone.retestPrice, xloc = xloc.bar_time,
                      color = zoneBorder, width = borderWidth)
             else
-                line.set_xy1(zone.retestLine, zone.retestTime, zone.retestPrice)
-                line.set_xy2(zone.retestLine, rightEdge, zone.retestPrice)
+                line.set_xy1(zone.retestLine, zone.leftTime, zone.retestPrice)
+                line.set_xy2(zone.retestLine, zone.retestTime, zone.retestPrice)
                 line.set_color(zone.retestLine, zoneBorder)
                 line.set_width(zone.retestLine, borderWidth)
             if showLabels
                 string caption = f_zoneCaption(zone)
                 if na(zone.retestLabel)
-                    zone.retestLabel := label.new(rightEdge, zone.retestPrice, caption, xloc = xloc.bar_time,
+                    zone.retestLabel := label.new(zone.retestTime, zone.retestPrice, caption, xloc = xloc.bar_time,
                          style = label.style_none, color = color.new(color.white, 100), textcolor = labelTextColor, size = size.tiny)
                 else
-                    label.set_xy(zone.retestLabel, rightEdge, zone.retestPrice)
+                    label.set_xy(zone.retestLabel, zone.retestTime, zone.retestPrice)
                     label.set_text(zone.retestLabel, caption)
                     label.set_textcolor(zone.retestLabel, labelTextColor)
+                    label.set_style(zone.retestLabel, label.style_none)
+                    label.set_color(zone.retestLabel, color.new(color.white, 100))
             else if not na(zone.retestLabel)
                 label.delete(zone.retestLabel)
                 zone.retestLabel := na
