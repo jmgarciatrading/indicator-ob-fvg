@@ -75,8 +75,8 @@ int execChainWindowBars = input.int(48, "Exec chain window (chart bars)", minval
      tooltip = "Chart bars after an LTF retest in which a same-direction Exec array still counts as chained. 0 keeps the Exec chain open until that LTF array is invalidated or an opposite LTF retest replaces it.")
 bool execChainNeedActiveLtf = input.bool(true, "Chain ends if the LTF array is invalidated", group = GRP_CHAIN,
      tooltip = "A bullish LTF array is invalidated by a close below its low. A bearish LTF array is invalidated by a close above its high. Exec arrays are shown only after a retest of an active LTF array of the same direction. If HTF to LTF chaining is also on, that LTF array must itself be chained to HTF.")
-bool collapseRetestedParent = input.bool(true, "Collapse retested parent to line", group = GRP_CHAIN,
-     tooltip = "When a visible LTF array confirms after an HTF retest, that HTF box becomes a horizontal line at the retest price. The same happens to an LTF box when a visible Exec array confirms after that LTF retest. Internal zone prices stay unchanged.")
+bool collapseRetestedArray = input.bool(true, "Collapse retested array to line", group = GRP_CHAIN,
+     tooltip = "On the first confirmed chart bar that retests an active HTF or LTF array, that box becomes a horizontal line at the retest price. The line stays at that first retest. This does not wait for a child array, and it does not depend on HTF to LTF chaining or Exec. Internal zone prices stay unchanged.")
 
 string GRP_STRUCT = "Structure"
 int swingLength = input.int(3, "Swing Length", minval = 1, maxval = 20, group = GRP_STRUCT,
@@ -840,8 +840,6 @@ method htfRetestOnChart(Engine eng, int slot) =>
                     Retest last = array.get(retests, rc - 1)
                     already := last.slot == slot and last.dir == zone.dir and last.eventTime == time and last.top == zone.top and last.bot == zone.bot
                 float touchPrice = f_retestPrice(zone.dir, zone.top, zone.bot)
-                zone.retestPrice := touchPrice
-                zone.retestTime := time
                 if not already
                     if array.size(retests) >= RETEST_CAP
                         array.shift(retests)
@@ -884,8 +882,6 @@ method ltfRetestOnChart(Engine eng, int slot) =>
                     Retest last = array.get(ltfRetests, rc - 1)
                     already := last.slot == slot and last.dir == zone.dir and last.eventTime == time and last.top == zone.top and last.bot == zone.bot
                 float touchPrice = f_retestPrice(zone.dir, zone.top, zone.bot)
-                zone.retestPrice := touchPrice
-                zone.retestTime := time
                 if not already
                     if array.size(ltfRetests) >= RETEST_CAP
                         array.shift(ltfRetests)
@@ -945,38 +941,17 @@ method refreshChained(Engine eng) =>
             zone.chained := f_isHtfSlot(zone.slot) ? true : f_isExecSlot(zone.slot) ? f_execChained(zone) : f_ltfChained(zone)
     eng
 
-method childConfirmsRetest(Engine childEng, Retest ev, bool execChild) =>
-    bool confirmed = false
-    int zc = array.size(childEng.zones)
-    int windowBars = execChild ? execChainWindowBars : chainWindowBars
-    if zc > 0
-        for i = 0 to zc - 1
-            Zone child = array.get(childEng.zones, i)
-            bool sameDir = child.dir == ev.dir
-            bool after = child.bornTime >= ev.eventTime
-            bool inWindow = windowBars == 0 or child.bornChartBar - ev.chartBar <= windowBars
-            bool chained = execChild ? child.chained : (not useChain or child.chained)
-            if not confirmed and sameDir and after and inWindow and chained and f_zoneVisible(child)
-                confirmed := true
-    confirmed
-
-method collapseFromRetests(Engine parentEng, array<Retest> events, Engine childA, Engine childB, bool execChild) =>
-    int zc = array.size(parentEng.zones)
-    if zc > 0
-        for i = 0 to zc - 1
-            Zone parent = array.get(parentEng.zones, i)
-            bool shouldCollapse = false
-            int rc = array.size(events)
-            if collapseRetestedParent and rc > 0 and (execChild or useChain)
-                for r = 0 to rc - 1
-                    Retest ev = array.get(events, r)
-                    bool sameParent = ev.slot == parent.slot and ev.dir == parent.dir and ev.top == parent.top and ev.bot == parent.bot
-                    if sameParent and (childA.childConfirmsRetest(ev, execChild) or childB.childConfirmsRetest(ev, execChild))
-                        shouldCollapse := true
-                        parent.retestPrice := ev.retestPrice
-                        parent.retestTime := ev.retestTime
-            parent.collapsedToLine := shouldCollapse
-    parentEng
+method collapseOnChart(Engine eng) =>
+    if collapseRetestedArray and barstate.isconfirmed
+        int zc = array.size(eng.zones)
+        if zc > 0
+            for i = 0 to zc - 1
+                Zone zone = array.get(eng.zones, i)
+                if not zone.collapsedToLine and not zone.invalidated and not zone.inverted and time > zone.bornTime and high >= zone.bot and low <= zone.top
+                    zone.retestPrice := f_retestPrice(zone.dir, zone.top, zone.bot)
+                    zone.retestTime := time
+                    zone.collapsedToLine := true
+    eng
 
 method drawZone(Zone zone, int drawnCount) =>
     bool visible = f_zoneVisible(zone) and drawnCount < f_maxVisible(zone.slot)
@@ -1003,7 +978,7 @@ method drawZone(Zone zone, int drawnCount) =>
                     int offset = barsPassed - extendBars
                     zone.fixedEndTime := time_close[offset]
                 rightEdge := zone.fixedEndTime
-        bool drawAsLine = collapseRetestedParent and zone.collapsedToLine and not na(zone.retestPrice) and not na(zone.retestTime)
+        bool drawAsLine = collapseRetestedArray and zone.collapsedToLine and not na(zone.retestPrice) and not na(zone.retestTime)
         if drawAsLine
             if not na(zone.bx)
                 box.delete(zone.bx)
@@ -1147,6 +1122,7 @@ if htf2Ok
 
 if htf1Ok
     htf1Eng.mitigateOnChart()
+    htf1Eng.collapseOnChart()
     if useChain
         [htf1Retest, htf1RetestDir, htf1RetestTop, htf1RetestBot] = htf1Eng.htfRetestOnChart(SLOT_HTF1)
         if htf1New
@@ -1160,6 +1136,7 @@ if htf1Ok
             chainBot := htf1RetestBot
 if htf2Ok
     htf2Eng.mitigateOnChart()
+    htf2Eng.collapseOnChart()
     if useChain
         [htf2Retest, htf2RetestDir, htf2RetestTop, htf2RetestBot] = htf2Eng.htfRetestOnChart(SLOT_HTF2)
         if htf2New
@@ -1192,6 +1169,7 @@ if ltf1Ok
     else if not ltf1Chart
         ltf1New := ltf1Eng.onClosedBar(SLOT_LTF1, ltf1O, ltf1H, ltf1L, ltf1C, ltf1T)
     ltf1Eng.mitigateOnChart()
+    ltf1Eng.collapseOnChart()
 
 if ltf2Ok
     if ltf2Chart and barstate.isconfirmed
@@ -1199,6 +1177,7 @@ if ltf2Ok
     else if not ltf2Chart
         ltf2New := ltf2Eng.onClosedBar(SLOT_LTF2, ltf2O, ltf2H, ltf2L, ltf2C, ltf2T)
     ltf2Eng.mitigateOnChart()
+    ltf2Eng.collapseOnChart()
 
 if ltf1Ok and execOk
     [ltf1Retest, ltf1RetestDir, ltf1RetestTop, ltf1RetestBot] = ltf1Eng.ltfRetestOnChart(SLOT_LTF1)
@@ -1259,14 +1238,6 @@ if barstate.islast
         ltf2Eng.refreshChained()
     if execOk
         execEng.refreshChained()
-    if htf1Ok
-        htf1Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
-    if htf2Ok
-        htf2Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
-    if ltf1Ok
-        ltf1Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
-    if ltf2Ok
-        ltf2Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
     if htf1Ok
         htf1Eng.renderEngine()
     else if array.size(htf1Eng.zones) > 0

@@ -40,7 +40,7 @@ Los arrays Exec se muestran solo después del retest de un array LTF activo de l
 
 Si `Only LTF arrays after an HTF retest` también está activo, el array LTF retesteado tiene que estar a su vez encadenado al HTF. Así la secuencia queda HTF → LTF → Exec.
 
-Con `Collapse retested parent to line` activo, cuando un array hijo visible confirma después de ese retest, la caja padre y su EQ se reemplazan por una línea horizontal en el precio del retest. En un array alcista ese precio es el mínimo del toque dentro de la zona. En uno bajista es el máximo del toque dentro de la zona. La línea va desde el momento del retest hasta el borde derecho vigente de la zona, con el nombre del array a la derecha. `top` y `bot` internos no cambian, así que mitigación, invalidación, IFVG y encadenamiento siguen iguales.
+Con `Collapse retested array to line` activo, el primer retest de un array HTF o LTF activo convierte esa caja y su EQ en una línea horizontal. El retest es una vela cerrada del gráfico cuyo máximo y mínimo se solapan con la zona, después de que el array ya existía. No hace falta que nazca un array LTF o Exec, y el colapso no depende de que el encadenamiento o Exec estén encendidos. El precio y el tiempo quedan fijos en ese primer retest: en un array alcista el precio es el mínimo del toque dentro de la zona, y en uno bajista es el máximo del toque dentro de la zona. La línea va desde ese momento hasta el borde derecho vigente de la zona, con el nombre del array a la derecha. `top` y `bot` internos no cambian, así que mitigación, invalidación, IFVG y encadenamiento siguen iguales. Los arrays Exec siguen dibujándose como caja.
 
 La detección HTF, LTF y Exec usa solo velas ya cerradas. Las temporalidades superiores se leen con `request.security(..., close[1], lookahead = barmerge.lookahead_on)`, el patrón sin lookahead de este repositorio de trabajo. No se usa información de velas futuras.
 
@@ -56,4 +56,4 @@ Colores de relleno y borde, separados por HTF/LTF, tipo de array y dirección. E
 
 `HTF max visible arrays` y `LTF max visible arrays` limitan cuántos arrays quedan dibujados en cada slot, después de los filtros de tipo, MSS/BOS, mitigación y encadenamiento. El valor por defecto es 10 y `1` deja solo el más reciente. Los arrays que quedan fuera del cupo pierden la caja y el EQ, pero siguen guardados para detectar IFVG y retests HTF.
 
-En gráficos con mucho historial, la detección, la mitigación y los retests se calculan en cada vela. Las cajas, el EQ, las etiquetas y el colapso del padre a línea se dibujan en la última vela, con el mismo resultado visible.
+En gráficos con mucho historial, la detección, la mitigación y los retests se calculan en cada vela. Las cajas, el EQ, las etiquetas y la línea del array retesteado se dibujan en la última vela, con el mismo resultado visible.
