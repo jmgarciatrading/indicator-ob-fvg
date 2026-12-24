@@ -1,1 +1,38 @@
 # indicator-ob-fvg
+
+Indicador de TradingView en Pine Script v6: `Indicator_OB_FVG_HTF_LTF.pine`.
+
+Pega el archivo en el editor de Pine. El gráfico tiene que estar en una temporalidad igual o menor que la LTF más baja que actives. Por defecto eso es 5 minutos o menos, para ver 4H, 1H, 15M y 5M a la vez. Una temporalidad elegida por debajo del gráfico se ignora y aparece como `Below chart` en la tabla de estado.
+
+## Qué dibuja
+
+Hay dos HTF (por defecto `240` y `60`) y dos LTF (por defecto `15` y `5`). Cada una se puede apagar. En HTF y en LTF hay interruptores independientes para Order Block, FVG e IFVG, y un filtro `only with MSS / BOS`.
+
+- FVG alcista: el máximo de la vela 1 queda por debajo del mínimo de la vela 3.
+- FVG bajista: el mínimo de la vela 1 queda por encima del máximo de la vela 3.
+- Order Block: la última vela contraria dentro del lookback, delante de un FVG o de un desplazamiento (cierre más allá del extremo de la vela anterior).
+- IFVG: un FVG queda invertido cuando una vela posterior cierra a través de su lado lejano. El mismo rango se dibuja en la dirección nueva.
+- MSS: primer cierre a través de un swing confirmado, o un cierre en contra de la dirección de estructura previa.
+- BOS: un cierre posterior a través de un swing en la misma dirección de estructura.
+
+Los pivots usan `Swing Length` y solo quedan disponibles cuando ya cerraron las velas de la derecha en esa temporalidad. Con el filtro de estructura activo, un array se muestra cuando un MSS o BOS de la misma dirección ocurre en esa temporalidad dentro de `MSS / BOS association bars`.
+
+## Encadenamiento HTF → LTF
+
+`Only LTF arrays after an HTF retest` deja visibles solo los arrays LTF producidos después de un retest de un array HTF activo de la misma dirección.
+
+1. El array HTF tiene que seguir sin invalidar. Un array alcista se invalida con un cierre de su temporalidad por debajo del mínimo. Uno bajista, con un cierre por encima del máximo.
+2. El retest ocurre en una vela cerrada del gráfico cuyo máximo y mínimo se solapan con el array HTF, después de que ese array ya existía.
+3. Un array LTF queda encadenado si su vela de confirmación es igual o posterior a ese retest, va en la misma dirección, y cae dentro de `Chain window (chart bars)`. `0` deja la ventana abierta hasta que el array HTF se invalida o un retest HTF contrario sustituye la cadena.
+
+La detección HTF y LTF usa solo velas ya cerradas. Las temporalidades superiores se leen con `request.security(..., close[1], lookahead = barmerge.lookahead_on)`, el patrón sin lookahead de este repositorio de trabajo. No se usa información de velas futuras.
+
+## Extensión y mitigación
+
+- `Extend until mitigated` apagado: la caja y su EQ se extienden `HTF extend bars` o `LTF extend bars` velas del gráfico, y ahí se detienen.
+- `Extend until mitigated` encendido: la caja y su EQ siguen hasta la vela en la que se alcanza `Mitigation %`, o hasta la vela actual si todavía no se alcanzó.
+- `Mitigation %`: `0` es un toque al borde de entrada, `50` es el EQ y `100` es atravesar todo el array. Un array alcista se mide desde el máximo hacia abajo. Uno bajista, desde el mínimo hacia arriba. La vela que crea el array no cuenta como mitigación.
+
+## Visual
+
+Colores de relleno y borde, separados por HTF/LTF, tipo de array y dirección. Estilo de borde sólido, punteado o discontinuo, y ancho de borde independiente para HTF y LTF. El EQ se puede marcar en HTF y en LTF, con color, estilo y grosor propios.
