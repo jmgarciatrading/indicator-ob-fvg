@@ -8,8 +8,9 @@ Pega el archivo en el editor de Pine. El gráfico tiene que estar en una tempora
 
 Hay dos HTF (por defecto `240` y `60`) y dos LTF (por defecto `15` y `5`). Cada una se puede apagar. En HTF y en LTF hay interruptores independientes para Order Block, FVG e IFVG, y un filtro `only with MSS / BOS`.
 
-- FVG alcista: el máximo de la vela 1 queda por debajo del mínimo de la vela 3.
-- FVG bajista: el mínimo de la vela 1 queda por encima del máximo de la vela 3.
+- `FVG mode` = `Wick-to-Wick` (por defecto): FVG alcista si `low[0] > high[2]`, zona `[high[2], low[0]]`. FVG bajista si `high[0] < low[2]`, zona `[high[0], low[2]]`.
+- `FVG mode` = `Body-to-Body`: `bodyHigh = max(open, close)` y `bodyLow = min(open, close)`. FVG alcista si `bodyLow[0] > bodyHigh[2]`, zona `[bodyHigh[2], bodyLow[0]]`. FVG bajista si `bodyHigh[0] < bodyLow[2]`, zona `[bodyHigh[0], bodyLow[2]]`.
+- Un IFVG invierte el FVG creado con el modo seleccionado y conserva esa misma zona.
 - Order Block: la última vela contraria dentro del lookback, delante de un FVG o de un desplazamiento (cierre más allá del extremo de la vela anterior).
 - IFVG: un FVG queda invertido cuando una vela posterior cierra a través de su lado lejano. El mismo rango se dibuja en la dirección nueva.
 - MSS: primer cierre a través de un swing confirmado, o un cierre en contra de la dirección de estructura previa.

@@ -68,6 +68,9 @@ int structureWindow = input.int(8, "MSS / BOS association bars", minval = 1, max
      tooltip = "An array is structure-confirmed when a same-direction MSS or BOS closes on that timeframe within this many candles of the array.")
 int obLookback = input.int(8, "Order Block lookback", minval = 1, maxval = 30, group = GRP_STRUCT,
      tooltip = "How many candles back to search for the last opposing candle before a displacement or fair value gap.")
+string fvgMode = input.string("Wick-to-Wick", "FVG mode", options = ["Wick-to-Wick", "Body-to-Body"], group = GRP_STRUCT,
+     tooltip = "Wick-to-Wick uses candle highs and lows. Body-to-Body uses bodyHigh = max(open, close) and bodyLow = min(open, close) on candles 0 and 2. IFVGs invert the FVG zone created by the selected mode.")
+bool fvgBodyMode = fvgMode == "Body-to-Body"
 
 string GRP_BOX = "Boxes"
 string borderStyleName = input.string("Solid", "Border style", options = ["Solid", "Dotted", "Dashed"], group = GRP_BOX)
@@ -545,17 +548,25 @@ method detectFvgAndOb(Engine eng, int slot) =>
         float l2 = array.get(eng.l, n - 3)
         float h0 = array.get(eng.h, n - 1)
         float l0 = array.get(eng.l, n - 1)
+        float bodyHigh2 = math.max(array.get(eng.o, n - 3), array.get(eng.c, n - 3))
+        float bodyLow2 = math.min(array.get(eng.o, n - 3), array.get(eng.c, n - 3))
+        float bodyHigh0 = math.max(array.get(eng.o, n - 1), array.get(eng.c, n - 1))
+        float bodyLow0 = math.min(array.get(eng.o, n - 1), array.get(eng.c, n - 1))
         int t2 = array.get(eng.t, n - 3)
         int t0 = array.get(eng.t, n - 1)
-        bool bullFvg = h2 < l0
-        bool bearFvg = l2 > h0
+        float bullGapTop = fvgBodyMode ? bodyLow0 : l0
+        float bullGapBot = fvgBodyMode ? bodyHigh2 : h2
+        float bearGapTop = fvgBodyMode ? bodyLow2 : l2
+        float bearGapBot = fvgBodyMode ? bodyHigh0 : h0
+        bool bullFvg = bullGapTop > bullGapBot
+        bool bearFvg = bearGapBot < bearGapTop
         if bullFvg
-            eng.addZone(slot, KIND_FVG, DIR_BULL, l0, h2, t2, t0, n - 1)
+            eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t2, t0, n - 1)
             int obIdx = eng.findOpposingOb(DIR_BULL, n - 4)
             if obIdx >= 0
                 eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), n - 1)
         if bearFvg
-            eng.addZone(slot, KIND_FVG, DIR_BEAR, l2, h0, t2, t0, n - 1)
+            eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t2, t0, n - 1)
             int obIdx = eng.findOpposingOb(DIR_BEAR, n - 4)
             if obIdx >= 0
                 eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), n - 1)
