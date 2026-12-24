@@ -75,6 +75,8 @@ int execChainWindowBars = input.int(48, "Exec chain window (chart bars)", minval
      tooltip = "Chart bars after an LTF retest in which a same-direction Exec array still counts as chained. 0 keeps the Exec chain open until that LTF array is invalidated or an opposite LTF retest replaces it.")
 bool execChainNeedActiveLtf = input.bool(true, "Chain ends if the LTF array is invalidated", group = GRP_CHAIN,
      tooltip = "A bullish LTF array is invalidated by a close below its low. A bearish LTF array is invalidated by a close above its high. Exec arrays are shown only after a retest of an active LTF array of the same direction. If HTF to LTF chaining is also on, that LTF array must itself be chained to HTF.")
+bool collapseRetestedParent = input.bool(true, "Collapse retested parent to line", group = GRP_CHAIN,
+     tooltip = "When a visible LTF array confirms after an HTF retest, that HTF box becomes a horizontal line at the retest price. The same happens to an LTF box when a visible Exec array confirms after that LTF retest. Internal zone prices stay unchanged.")
 
 string GRP_STRUCT = "Structure"
 int swingLength = input.int(3, "Swing Length", minval = 1, maxval = 20, group = GRP_STRUCT,
@@ -256,6 +258,11 @@ type Zone
     box bx
     line eq
     label lb
+    bool collapsedToLine = false
+    float retestPrice = na
+    int retestTime = na
+    line retestLine = na
+    label retestLabel = na
 
 type Engine
     array<float> o
@@ -286,6 +293,8 @@ type Retest
     float top
     float bot
     bool alive
+    float retestPrice
+    int retestTime
 
 var Engine htf1Eng = Engine.new()
 var Engine htf2Eng = Engine.new()
@@ -327,6 +336,15 @@ f_tfName(string tf) =>
 
 f_kindName(int kind) =>
     kind == KIND_OB ? "OB" : kind == KIND_FVG ? "FVG" : "IFVG"
+
+f_retestPrice(int dir, float top, float bot) =>
+    dir == DIR_BULL ? math.max(bot, math.min(low, top)) : math.min(top, math.max(high, bot))
+
+f_zoneCaption(Zone zone) =>
+    string caption = f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
+    if zone.structureOk
+        caption := caption + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
+    caption
 
 f_isHtfSlot(int slot) =>
     slot == SLOT_HTF1 or slot == SLOT_HTF2
@@ -447,6 +465,12 @@ method deleteZoneDrawings(Zone zone) =>
     if not na(zone.lb)
         label.delete(zone.lb)
         zone.lb := na
+    if not na(zone.retestLine)
+        line.delete(zone.retestLine)
+        zone.retestLine := na
+    if not na(zone.retestLabel)
+        label.delete(zone.retestLabel)
+        zone.retestLabel := na
     zone
 
 method trimHistory(Engine eng) =>
@@ -616,7 +640,7 @@ method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, in
         bool already = false
         if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
             already := true
-        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na)
+        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na)
         eng.storeZone(zone)
     eng
 
@@ -752,10 +776,13 @@ method htfRetestOnChart(Engine eng, int slot) =>
                 if rc > 0
                     Retest last = array.get(retests, rc - 1)
                     already := last.slot == slot and last.dir == zone.dir and last.eventTime == time and last.top == zone.top and last.bot == zone.bot
+                float touchPrice = f_retestPrice(zone.dir, zone.top, zone.bot)
+                zone.retestPrice := touchPrice
+                zone.retestTime := time
                 if not already
                     if array.size(retests) >= RETEST_CAP
                         array.shift(retests)
-                    array.push(retests, Retest.new(zone.dir, slot, time, bar_index, zone.top, zone.bot, true))
+                    array.push(retests, Retest.new(zone.dir, slot, time, bar_index, zone.top, zone.bot, true, touchPrice, time))
                 found := true
                 foundDir := zone.dir
                 foundTop := zone.top
@@ -848,10 +875,13 @@ method ltfRetestOnChart(Engine eng, int slot) =>
                 if rc > 0
                     Retest last = array.get(ltfRetests, rc - 1)
                     already := last.slot == slot and last.dir == zone.dir and last.eventTime == time and last.top == zone.top and last.bot == zone.bot
+                float touchPrice = f_retestPrice(zone.dir, zone.top, zone.bot)
+                zone.retestPrice := touchPrice
+                zone.retestTime := time
                 if not already
                     if array.size(ltfRetests) >= RETEST_CAP
                         array.shift(ltfRetests)
-                    array.push(ltfRetests, Retest.new(zone.dir, slot, time, bar_index, zone.top, zone.bot, true))
+                    array.push(ltfRetests, Retest.new(zone.dir, slot, time, bar_index, zone.top, zone.bot, true, touchPrice, time))
                 found := true
                 foundDir := zone.dir
                 foundTop := zone.top
@@ -897,6 +927,39 @@ method updateFixedEnd(Engine eng, int extendBars) =>
                 zone.fixedEndTime := time_close[offset]
     eng
 
+method childConfirmsRetest(Engine childEng, Retest ev, bool execChild) =>
+    bool confirmed = false
+    int zc = array.size(childEng.zones)
+    int windowBars = execChild ? execChainWindowBars : chainWindowBars
+    if zc > 0
+        for i = 0 to zc - 1
+            Zone child = array.get(childEng.zones, i)
+            bool sameDir = child.dir == ev.dir
+            bool after = child.bornTime >= ev.eventTime
+            bool inWindow = windowBars == 0 or child.bornChartBar - ev.chartBar <= windowBars
+            bool chained = execChild ? f_execChained(child) : (not useChain or f_ltfChained(child))
+            if not confirmed and sameDir and after and inWindow and chained and f_zoneVisible(child)
+                confirmed := true
+    confirmed
+
+method collapseFromRetests(Engine parentEng, array<Retest> events, Engine childA, Engine childB, bool execChild) =>
+    int zc = array.size(parentEng.zones)
+    if zc > 0
+        for i = 0 to zc - 1
+            Zone parent = array.get(parentEng.zones, i)
+            bool shouldCollapse = false
+            int rc = array.size(events)
+            if collapseRetestedParent and rc > 0 and (execChild or useChain)
+                for r = 0 to rc - 1
+                    Retest ev = array.get(events, r)
+                    bool sameParent = ev.slot == parent.slot and ev.dir == parent.dir and ev.top == parent.top and ev.bot == parent.bot
+                    if sameParent and (childA.childConfirmsRetest(ev, execChild) or childB.childConfirmsRetest(ev, execChild))
+                        shouldCollapse := true
+                        parent.retestPrice := ev.retestPrice
+                        parent.retestTime := ev.retestTime
+            parent.collapsedToLine := shouldCollapse
+    parentEng
+
 method drawZone(Zone zone, int drawnCount) =>
     bool visible = f_zoneVisible(zone) and drawnCount < f_maxVisible(zone.slot)
     if not visible
@@ -922,44 +985,78 @@ method drawZone(Zone zone, int drawnCount) =>
                     int offset = barsPassed - extendBars
                     zone.fixedEndTime := time_close[offset]
                 rightEdge := zone.fixedEndTime
-        if na(zone.bx)
-            zone.bx := box.new(zone.leftTime, zone.top, rightEdge, zone.bot, xloc = xloc.bar_time,
-                 border_color = zoneBorder, border_width = borderWidth, border_style = boxBorderStyle,
-                 bgcolor = zoneFill, extend = extend.none, text_color = labelTextColor)
-        else
-            box.set_lefttop(zone.bx, zone.leftTime, zone.top)
-            box.set_rightbottom(zone.bx, rightEdge, zone.bot)
-            box.set_bgcolor(zone.bx, zoneFill)
-            box.set_border_color(zone.bx, zoneBorder)
-            box.set_border_width(zone.bx, borderWidth)
-            box.set_border_style(zone.bx, boxBorderStyle)
-        bool eqOn = f_isHtfSlot(zone.slot) ? showEqHtf : f_isExecSlot(zone.slot) ? showEqExec : showEqLtf
-        float mid = (zone.top + zone.bot) * 0.5
-        color eqCol = f_isHtfSlot(zone.slot) ? eqHtfColor : f_isExecSlot(zone.slot) ? eqExecColor : eqLtfColor
-        string eqStyle = f_borderStyle(eqStyleName)
-        if eqOn
-            if na(zone.eq)
-                zone.eq := line.new(zone.leftTime, mid, rightEdge, mid, xloc = xloc.bar_time,
-                     color = eqCol, style = eqStyle, width = eqWidth)
+        bool drawAsLine = collapseRetestedParent and zone.collapsedToLine and not na(zone.retestPrice) and not na(zone.retestTime)
+        if drawAsLine
+            if not na(zone.bx)
+                box.delete(zone.bx)
+                zone.bx := na
+            if not na(zone.eq)
+                line.delete(zone.eq)
+                zone.eq := na
+            color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
+            int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : f_isExecSlot(zone.slot) ? execBorderWidth : ltfBorderWidth
+            if na(zone.retestLine)
+                zone.retestLine := line.new(zone.retestTime, zone.retestPrice, rightEdge, zone.retestPrice, xloc = xloc.bar_time,
+                     color = zoneBorder, width = borderWidth)
             else
-                line.set_xy1(zone.eq, zone.leftTime, mid)
-                line.set_xy2(zone.eq, rightEdge, mid)
-                line.set_color(zone.eq, eqCol)
-                line.set_style(zone.eq, eqStyle)
-                line.set_width(zone.eq, eqWidth)
-        else if not na(zone.eq)
-            line.delete(zone.eq)
-            zone.eq := na
-        string zoneCaption = ""
-        if showLabels
-            zoneCaption := f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
-            if zone.structureOk
-                zoneCaption := zoneCaption + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
-        box.set_text(zone.bx, zoneCaption)
-        box.set_text_color(zone.bx, labelTextColor)
-        box.set_text_halign(zone.bx, text.align_right)
-        box.set_text_valign(zone.bx, text.align_center)
-        box.set_text_size(zone.bx, size.tiny)
+                line.set_xy1(zone.retestLine, zone.retestTime, zone.retestPrice)
+                line.set_xy2(zone.retestLine, rightEdge, zone.retestPrice)
+                line.set_color(zone.retestLine, zoneBorder)
+                line.set_width(zone.retestLine, borderWidth)
+            if showLabels
+                string caption = f_zoneCaption(zone)
+                if na(zone.retestLabel)
+                    zone.retestLabel := label.new(rightEdge, zone.retestPrice, caption, xloc = xloc.bar_time,
+                         style = label.style_none, color = color.new(color.white, 100), textcolor = labelTextColor, size = size.tiny)
+                else
+                    label.set_xy(zone.retestLabel, rightEdge, zone.retestPrice)
+                    label.set_text(zone.retestLabel, caption)
+                    label.set_textcolor(zone.retestLabel, labelTextColor)
+            else if not na(zone.retestLabel)
+                label.delete(zone.retestLabel)
+                zone.retestLabel := na
+        else
+            if not na(zone.retestLine)
+                line.delete(zone.retestLine)
+                zone.retestLine := na
+            if not na(zone.retestLabel)
+                label.delete(zone.retestLabel)
+                zone.retestLabel := na
+        if not drawAsLine
+            if na(zone.bx)
+                zone.bx := box.new(zone.leftTime, zone.top, rightEdge, zone.bot, xloc = xloc.bar_time,
+                     border_color = zoneBorder, border_width = borderWidth, border_style = boxBorderStyle,
+                     bgcolor = zoneFill, extend = extend.none, text_color = labelTextColor)
+            else
+                box.set_lefttop(zone.bx, zone.leftTime, zone.top)
+                box.set_rightbottom(zone.bx, rightEdge, zone.bot)
+                box.set_bgcolor(zone.bx, zoneFill)
+                box.set_border_color(zone.bx, zoneBorder)
+                box.set_border_width(zone.bx, borderWidth)
+                box.set_border_style(zone.bx, boxBorderStyle)
+            bool eqOn = f_isHtfSlot(zone.slot) ? showEqHtf : f_isExecSlot(zone.slot) ? showEqExec : showEqLtf
+            float mid = (zone.top + zone.bot) * 0.5
+            color eqCol = f_isHtfSlot(zone.slot) ? eqHtfColor : f_isExecSlot(zone.slot) ? eqExecColor : eqLtfColor
+            string eqStyle = f_borderStyle(eqStyleName)
+            if eqOn
+                if na(zone.eq)
+                    zone.eq := line.new(zone.leftTime, mid, rightEdge, mid, xloc = xloc.bar_time,
+                         color = eqCol, style = eqStyle, width = eqWidth)
+                else
+                    line.set_xy1(zone.eq, zone.leftTime, mid)
+                    line.set_xy2(zone.eq, rightEdge, mid)
+                    line.set_color(zone.eq, eqCol)
+                    line.set_style(zone.eq, eqStyle)
+                    line.set_width(zone.eq, eqWidth)
+            else if not na(zone.eq)
+                line.delete(zone.eq)
+                zone.eq := na
+            string zoneCaption = showLabels ? f_zoneCaption(zone) : ""
+            box.set_text(zone.bx, zoneCaption)
+            box.set_text_color(zone.bx, labelTextColor)
+            box.set_text_halign(zone.bx, text.align_right)
+            box.set_text_valign(zone.bx, text.align_center)
+            box.set_text_size(zone.bx, size.tiny)
         if not na(zone.lb)
             label.delete(zone.lb)
             zone.lb := na
@@ -1115,6 +1212,15 @@ if execOk
     else if not execChart
         execEng.onClosedBar(SLOT_EXEC, execO, execH, execL, execC, execT)
     execEng.mitigateOnChart()
+
+if htf1Ok
+    htf1Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
+if htf2Ok
+    htf2Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
+if ltf1Ok
+    ltf1Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
+if ltf2Ok
+    ltf2Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
 
 if htf1Ok
     htf1Eng.updateFixedEnd(htfExtendBars)

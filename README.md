@@ -40,6 +40,8 @@ Los arrays Exec se muestran solo después del retest de un array LTF activo de l
 
 Si `Only LTF arrays after an HTF retest` también está activo, el array LTF retesteado tiene que estar a su vez encadenado al HTF. Así la secuencia queda HTF → LTF → Exec.
 
+Con `Collapse retested parent to line` activo, cuando un array hijo visible confirma después de ese retest, la caja padre y su EQ se reemplazan por una línea horizontal en el precio del retest. En un array alcista ese precio es el mínimo del toque dentro de la zona. En uno bajista es el máximo del toque dentro de la zona. La línea va desde el momento del retest hasta el borde derecho vigente de la zona, con el nombre del array a la derecha. `top` y `bot` internos no cambian, así que mitigación, invalidación, IFVG y encadenamiento siguen iguales.
+
 La detección HTF, LTF y Exec usa solo velas ya cerradas. Las temporalidades superiores se leen con `request.security(..., close[1], lookahead = barmerge.lookahead_on)`, el patrón sin lookahead de este repositorio de trabajo. No se usa información de velas futuras.
 
 ## Extensión y mitigación
