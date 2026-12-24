@@ -1,0 +1,1458 @@
+//@version=6
+indicator("HTF LTF Exec OB FVG IFVG", shorttitle = "HTF/LTF/Exec", overlay = true,
+     max_bars_back = 500, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+// Multi-timeframe array visualizer. Each enabled timeframe is read only after
+// that timeframe's candle has closed. Chart-timeframe candles are read on
+// barstate.isconfirmed. A selected timeframe below this chart is ignored.
+// This is a visualizer, not a strategy.
+
+const int DIR_BULL = 1
+const int DIR_BEAR = -1
+const int KIND_OB = 1
+const int KIND_FVG = 2
+const int KIND_IFVG = 3
+const int STRUCT_MSS = 1
+const int STRUCT_BOS = 2
+const int SLOT_HTF1 = 0
+const int SLOT_HTF2 = 1
+const int SLOT_LTF1 = 2
+const int SLOT_LTF2 = 3
+const int SLOT_EXEC = 4
+const int HIST_CAP = 80
+const int ZONE_CAP = 60
+const int RETEST_CAP = 60
+
+// ───────────────────────────────────────────────
+// Inputs
+// ───────────────────────────────────────────────
+string GRP_TF = "Timeframes"
+bool htf1Enable = input.bool(true, "HTF 1", group = GRP_TF, inline = "htf1")
+string htf1Tf = input.timeframe("240", "", group = GRP_TF, inline = "htf1",
+     tooltip = "First higher timeframe. 240 is 4 hours. A choice below this chart is ignored.")
+bool htf2Enable = input.bool(true, "HTF 2", group = GRP_TF, inline = "htf2")
+string htf2Tf = input.timeframe("60", "", group = GRP_TF, inline = "htf2",
+     tooltip = "Second higher timeframe. 60 is 1 hour. A choice below this chart is ignored.")
+bool ltf1Enable = input.bool(true, "LTF 1", group = GRP_TF, inline = "ltf1")
+string ltf1Tf = input.timeframe("15", "", group = GRP_TF, inline = "ltf1",
+     tooltip = "First lower timeframe. 15 is 15 minutes. Use a chart at or below the lowest enabled timeframe.")
+bool ltf2Enable = input.bool(true, "LTF 2", group = GRP_TF, inline = "ltf2")
+string ltf2Tf = input.timeframe("5", "", group = GRP_TF, inline = "ltf2",
+     tooltip = "Second lower timeframe. 5 is 5 minutes. A choice below this chart is ignored.")
+bool execEnable = input.bool(true, "Enable Exec", group = GRP_TF, inline = "exec")
+string execTf = input.timeframe("1", "", group = GRP_TF, inline = "exec",
+     tooltip = "Execution timeframe. 1 is 1 minute. If this chart is above the Exec timeframe, Exec stays off and the status table shows Chart > Exec.")
+
+string GRP_HTF = "HTF Arrays"
+bool htfShowOb = input.bool(true, "HTF Order Blocks", group = GRP_HTF)
+bool htfShowFvg = input.bool(true, "HTF Fair Value Gaps", group = GRP_HTF)
+bool htfShowIfvg = input.bool(true, "HTF Inversion FVGs", group = GRP_HTF)
+bool htfRequireStruct = input.bool(false, "HTF only with MSS / BOS", group = GRP_HTF,
+     tooltip = "Off shows every HTF array. On shows an HTF array only after a same-direction MSS or BOS confirms it on that timeframe.")
+
+string GRP_LTF = "LTF Arrays"
+bool ltfShowOb = input.bool(true, "LTF Order Blocks", group = GRP_LTF)
+bool ltfShowFvg = input.bool(true, "LTF Fair Value Gaps", group = GRP_LTF)
+bool ltfShowIfvg = input.bool(true, "LTF Inversion FVGs", group = GRP_LTF)
+bool ltfRequireStruct = input.bool(false, "LTF only with MSS / BOS", group = GRP_LTF,
+     tooltip = "Off shows every LTF array. On shows an LTF array only after a same-direction MSS or BOS confirms it on that timeframe.")
+
+string GRP_EXEC = "Exec Arrays"
+bool execShowOb = input.bool(true, "Exec OB", group = GRP_EXEC)
+bool execShowFvg = input.bool(true, "Exec FVG", group = GRP_EXEC)
+bool execShowIfvg = input.bool(true, "Exec IFVG", group = GRP_EXEC)
+bool execRequireStruct = input.bool(false, "Exec only with MSS / BOS", group = GRP_EXEC,
+     tooltip = "Off shows every chained Exec array. On shows an Exec array only after a same-direction MSS or BOS confirms it on the Exec timeframe.")
+
+string GRP_CHAIN = "HTF to LTF Chain"
+bool useChain = input.bool(false, "Only LTF arrays after an HTF retest", group = GRP_CHAIN,
+     tooltip = "When on, an LTF array is drawn only if price first retested an active HTF array of the same direction, and the LTF array then formed inside the chain window.")
+int chainWindowBars = input.int(48, "Chain window (chart bars)", minval = 0, maxval = 500, group = GRP_CHAIN,
+     tooltip = "Chart bars after the HTF retest in which a same-direction LTF array still counts as chained. 0 keeps the chain open until that HTF array is invalidated or an opposite HTF retest replaces it.")
+bool chainNeedActiveHtf = input.bool(true, "Chain ends if the HTF array is invalidated", group = GRP_CHAIN,
+     tooltip = "A bullish HTF array is invalidated by a close below its low. A bearish HTF array is invalidated by a close above its high.")
+int execChainWindowBars = input.int(48, "Exec chain window (chart bars)", minval = 0, maxval = 500, group = GRP_CHAIN,
+     tooltip = "Chart bars after an LTF retest in which a same-direction Exec array still counts as chained. 0 keeps the Exec chain open until that LTF array is invalidated or an opposite LTF retest replaces it.")
+bool execChainNeedActiveLtf = input.bool(true, "Chain ends if the LTF array is invalidated", group = GRP_CHAIN,
+     tooltip = "A bullish LTF array is invalidated by a close below its low. A bearish LTF array is invalidated by a close above its high. Exec arrays are shown only after a retest of an active LTF array of the same direction. If HTF to LTF chaining is also on, that LTF array must itself be chained to HTF.")
+bool collapseRetestedArray = input.bool(true, "Collapse retested array to line", group = GRP_CHAIN,
+     tooltip = "On the first confirmed chart bar that retests an active HTF or LTF array, that box becomes a horizontal line at the retest price. The line stays at that first retest. This does not wait for a child array, and it does not depend on HTF to LTF chaining or Exec. Internal zone prices stay unchanged.")
+
+string GRP_PD = "Premium / Discount (Leg)"
+bool useLegPdFilter = input.bool(false, "Only show arrays in leg Premium/Discount", group = GRP_PD,
+     tooltip = "Off draws every array that passes the other filters. On, a bullish array is shown only in the discount half of its leg, and a bearish array only in the premium half. The leg comes from that timeframe's own swings and structure.")
+bool pdApplyHtf = input.bool(true, "Apply P/D filter to HTF", group = GRP_PD)
+bool pdApplyLtf = input.bool(true, "Apply P/D filter to LTF", group = GRP_PD)
+bool pdApplyExec = input.bool(true, "Apply P/D filter to Exec", group = GRP_PD)
+bool pdTrimAtEq = input.bool(true, "Trim straddling arrays from leg EQ", group = GRP_PD,
+     tooltip = "When an array crosses the leg equilibrium, draw only the discount part of a bullish array or the premium part of a bearish array. Off draws the full array if any part of it is on the allowed side.")
+
+string GRP_STRUCT = "Structure"
+int swingLength = input.int(3, "Swing Length", minval = 1, maxval = 20, group = GRP_STRUCT,
+     tooltip = "Pivots on each enabled timeframe become usable only after this many right-side candles of that timeframe have closed.")
+int structureWindow = input.int(8, "MSS / BOS association bars", minval = 1, maxval = 40, group = GRP_STRUCT,
+     tooltip = "An array is structure-confirmed when a same-direction MSS or BOS closes on that timeframe within this many candles of the array.")
+int obLookback = input.int(8, "Order Block lookback", minval = 1, maxval = 30, group = GRP_STRUCT,
+     tooltip = "How many candles back to search for the last opposing candle before a displacement or fair value gap.")
+string fvgMode = input.string("Wick-to-Wick", "FVG mode", options = ["Wick-to-Wick", "Body-to-Body"], group = GRP_STRUCT,
+     tooltip = "Wick-to-Wick uses candle highs and lows. Body-to-Body uses bodyHigh = max(open, close) and bodyLow = min(open, close) on candles 0 and 2. IFVGs invert the FVG zone created by the selected mode.")
+bool fvgBodyMode = fvgMode == "Body-to-Body"
+
+string GRP_BOX = "Boxes"
+string borderStyleName = input.string("Solid", "Border style", options = ["Solid", "Dotted", "Dashed"], group = GRP_BOX)
+int htfBorderWidth = input.int(2, "HTF border width", minval = 1, maxval = 5, group = GRP_BOX)
+int ltfBorderWidth = input.int(1, "LTF border width", minval = 1, maxval = 5, group = GRP_BOX)
+int execBorderWidth = input.int(1, "Exec border width", minval = 1, maxval = 5, group = GRP_BOX)
+bool hideMitigated = input.bool(false, "Hide mitigated arrays", group = GRP_BOX)
+bool showLabels = input.bool(true, "Show labels", group = GRP_BOX)
+color labelTextColor = input.color(#131722, "Label text color", group = GRP_BOX,
+     tooltip = "Text color of the zone caption inside each box. The default is dark so the caption stays readable on a light chart.")
+int htfMaxVisible = input.int(10, "HTF max visible arrays", minval = 1, maxval = 50, group = GRP_BOX,
+     tooltip = "How many HTF arrays stay drawn on each HTF slot after type, MSS/BOS, mitigation, and chain filters. 1 keeps only the newest visible array. Older arrays stay stored for IFVG and HTF retests, but their boxes and EQ lines are removed.")
+int ltfMaxVisible = input.int(10, "LTF max visible arrays", minval = 1, maxval = 50, group = GRP_BOX,
+     tooltip = "How many LTF arrays stay drawn on each LTF slot after type, MSS/BOS, mitigation, and chain filters. 1 keeps only the newest visible array. Older arrays stay stored for IFVG detection, but their boxes and EQ lines are removed.")
+int execMaxVisible = input.int(10, "Exec max visible arrays", minval = 1, maxval = 50, group = GRP_BOX,
+     tooltip = "How many Exec arrays stay drawn after type, MSS/BOS, mitigation, and LTF retest filters. 1 keeps only the newest visible Exec array. Older Exec arrays stay stored for IFVG detection, but their boxes and EQ lines are removed.")
+
+string GRP_EXT = "Extension"
+bool extendUntilMitigated = input.bool(false, "Extend until mitigated", group = GRP_EXT,
+     tooltip = "On: each box and its EQ extend until the mitigation percentage is reached, or to the current bar if that has not happened yet. Off: each box and its EQ extend only the fixed bar counts below.")
+int htfExtendBars = input.int(24, "HTF extend bars", minval = 1, maxval = 500, group = GRP_EXT,
+     tooltip = "Used only while Extend until mitigated is off. Chart bars an HTF box and its EQ stay extended after the array is confirmed.")
+int ltfExtendBars = input.int(12, "LTF extend bars", minval = 1, maxval = 500, group = GRP_EXT,
+     tooltip = "Used only while Extend until mitigated is off. Chart bars an LTF box and its EQ stay extended after the array is confirmed.")
+int execExtendBars = input.int(8, "Exec extend bars", minval = 1, maxval = 500, group = GRP_EXT,
+     tooltip = "Used only while Extend until mitigated is off. Chart bars an Exec box and its EQ stay extended after the array is confirmed.")
+float mitigationPct = input.float(50.0, "Mitigation %", minval = 0.0, maxval = 100.0, step = 1.0, group = GRP_EXT,
+     tooltip = "How deep price must trade into the array, measured from the entry edge. 0% is a touch of that edge. 50% is the EQ. 100% is a trade through the far side. A bullish array is entered from the top. A bearish array is entered from the bottom.")
+
+string GRP_EQ = "Equilibrium"
+bool showEqHtf = input.bool(true, "Mark HTF EQ", group = GRP_EQ)
+bool showEqLtf = input.bool(true, "Mark LTF EQ", group = GRP_EQ)
+bool showEqExec = input.bool(true, "Mark Exec EQ", group = GRP_EQ)
+color eqHtfColor = input.color(color.new(color.rgb(255, 235, 59), 0), "HTF EQ color", group = GRP_EQ)
+color eqLtfColor = input.color(color.new(color.rgb(255, 255, 255), 0), "LTF EQ color", group = GRP_EQ)
+color eqExecColor = input.color(color.new(color.rgb(255, 152, 0), 0), "Exec EQ color", group = GRP_EQ)
+string eqStyleName = input.string("Dotted", "EQ style", options = ["Solid", "Dotted", "Dashed"], group = GRP_EQ)
+int eqWidth = input.int(1, "EQ width", minval = 1, maxval = 4, group = GRP_EQ)
+
+string GRP_HTF_COL = "HTF Colors"
+color htfBullObFill = input.color(color.new(color.rgb(30, 136, 229), 78), "HTF Bull OB fill", group = GRP_HTF_COL)
+color htfBullObBorder = input.color(color.rgb(30, 136, 229), "HTF Bull OB border", group = GRP_HTF_COL)
+color htfBearObFill = input.color(color.new(color.rgb(229, 57, 53), 78), "HTF Bear OB fill", group = GRP_HTF_COL)
+color htfBearObBorder = input.color(color.rgb(229, 57, 53), "HTF Bear OB border", group = GRP_HTF_COL)
+color htfBullFvgFill = input.color(color.new(color.rgb(0, 172, 193), 82), "HTF Bull FVG fill", group = GRP_HTF_COL)
+color htfBullFvgBorder = input.color(color.rgb(0, 172, 193), "HTF Bull FVG border", group = GRP_HTF_COL)
+color htfBearFvgFill = input.color(color.new(color.rgb(255, 143, 0), 82), "HTF Bear FVG fill", group = GRP_HTF_COL)
+color htfBearFvgBorder = input.color(color.rgb(255, 143, 0), "HTF Bear FVG border", group = GRP_HTF_COL)
+color htfBullIfvgFill = input.color(color.new(color.rgb(67, 160, 71), 80), "HTF Bull IFVG fill", group = GRP_HTF_COL)
+color htfBullIfvgBorder = input.color(color.rgb(67, 160, 71), "HTF Bull IFVG border", group = GRP_HTF_COL)
+color htfBearIfvgFill = input.color(color.new(color.rgb(142, 36, 170), 80), "HTF Bear IFVG fill", group = GRP_HTF_COL)
+color htfBearIfvgBorder = input.color(color.rgb(142, 36, 170), "HTF Bear IFVG border", group = GRP_HTF_COL)
+
+string GRP_LTF_COL = "LTF Colors"
+color ltfBullObFill = input.color(color.new(color.rgb(66, 165, 245), 84), "LTF Bull OB fill", group = GRP_LTF_COL)
+color ltfBullObBorder = input.color(color.rgb(66, 165, 245), "LTF Bull OB border", group = GRP_LTF_COL)
+color ltfBearObFill = input.color(color.new(color.rgb(239, 83, 80), 84), "LTF Bear OB fill", group = GRP_LTF_COL)
+color ltfBearObBorder = input.color(color.rgb(239, 83, 80), "LTF Bear OB border", group = GRP_LTF_COL)
+color ltfBullFvgFill = input.color(color.new(color.rgb(38, 198, 218), 86), "LTF Bull FVG fill", group = GRP_LTF_COL)
+color ltfBullFvgBorder = input.color(color.rgb(38, 198, 218), "LTF Bull FVG border", group = GRP_LTF_COL)
+color ltfBearFvgFill = input.color(color.new(color.rgb(255, 183, 77), 86), "LTF Bear FVG fill", group = GRP_LTF_COL)
+color ltfBearFvgBorder = input.color(color.rgb(255, 183, 77), "LTF Bear FVG border", group = GRP_LTF_COL)
+color ltfBullIfvgFill = input.color(color.new(color.rgb(129, 199, 132), 84), "LTF Bull IFVG fill", group = GRP_LTF_COL)
+color ltfBullIfvgBorder = input.color(color.rgb(129, 199, 132), "LTF Bull IFVG border", group = GRP_LTF_COL)
+color ltfBearIfvgFill = input.color(color.new(color.rgb(186, 104, 200), 84), "LTF Bear IFVG fill", group = GRP_LTF_COL)
+color ltfBearIfvgBorder = input.color(color.rgb(186, 104, 200), "LTF Bear IFVG border", group = GRP_LTF_COL)
+
+string GRP_EXEC_COL = "Exec Colors"
+color execBullObFill = input.color(color.new(color.rgb(0, 150, 136), 82), "Exec Bull OB fill", group = GRP_EXEC_COL)
+color execBullObBorder = input.color(color.rgb(0, 150, 136), "Exec Bull OB border", group = GRP_EXEC_COL)
+color execBearObFill = input.color(color.new(color.rgb(216, 67, 21), 82), "Exec Bear OB fill", group = GRP_EXEC_COL)
+color execBearObBorder = input.color(color.rgb(216, 67, 21), "Exec Bear OB border", group = GRP_EXEC_COL)
+color execBullFvgFill = input.color(color.new(color.rgb(0, 188, 212), 84), "Exec Bull FVG fill", group = GRP_EXEC_COL)
+color execBullFvgBorder = input.color(color.rgb(0, 188, 212), "Exec Bull FVG border", group = GRP_EXEC_COL)
+color execBearFvgFill = input.color(color.new(color.rgb(255, 112, 67), 84), "Exec Bear FVG fill", group = GRP_EXEC_COL)
+color execBearFvgBorder = input.color(color.rgb(255, 112, 67), "Exec Bear FVG border", group = GRP_EXEC_COL)
+color execBullIfvgFill = input.color(color.new(color.rgb(104, 159, 56), 82), "Exec Bull IFVG fill", group = GRP_EXEC_COL)
+color execBullIfvgBorder = input.color(color.rgb(104, 159, 56), "Exec Bull IFVG border", group = GRP_EXEC_COL)
+color execBearIfvgFill = input.color(color.new(color.rgb(171, 71, 188), 82), "Exec Bear IFVG fill", group = GRP_EXEC_COL)
+color execBearIfvgBorder = input.color(color.rgb(171, 71, 188), "Exec Bear IFVG border", group = GRP_EXEC_COL)
+
+string GRP_ER = "Kaufman ER"
+bool useKaufmanEr = input.bool(false, "Kaufman ER filter", group = GRP_ER,
+     tooltip = "Off leaves array creation unchanged. On keeps an array only when the closed confirmation candle of its timeframe has Kaufman ER at or above Min ER.")
+int erLength = input.int(10, "ER length", minval = 1, maxval = 50, group = GRP_ER,
+     tooltip = "Closed candles of that timeframe used in ER = abs(close - close[length]) / sum(abs(close - close[1]), length).")
+float minEr = input.float(0.30, "Min ER", minval = 0.0, maxval = 1.0, step = 0.05, group = GRP_ER,
+     tooltip = "Minimum Kaufman Efficiency Ratio on the confirmation candle. 0.30 keeps only directional delivery. 0.00 lets every candle pass.")
+bool erApplyHtf = input.bool(true, "Apply ER to HTF", group = GRP_ER,
+     tooltip = "Used only while Kaufman ER filter is on. Filters HTF 1 and HTF 2 with each timeframe's own closed candles.")
+bool erApplyLtf = input.bool(true, "Apply ER to LTF", group = GRP_ER,
+     tooltip = "Used only while Kaufman ER filter is on. Filters LTF 1 and LTF 2 with each timeframe's own closed candles.")
+bool erApplyExec = input.bool(true, "Apply ER to Exec", group = GRP_ER,
+     tooltip = "Used only while Kaufman ER filter is on. Filters Exec with the Exec timeframe's own closed candles.")
+
+string GRP_INFO = "Status"
+bool showStatus = input.bool(true, "Show timeframe status", group = GRP_INFO)
+
+// ───────────────────────────────────────────────
+// Timeframe guards. request.security stays in global scope.
+// ───────────────────────────────────────────────
+int chartSec = timeframe.in_seconds()
+int htf1Sec = timeframe.in_seconds(htf1Tf)
+int htf2Sec = timeframe.in_seconds(htf2Tf)
+int ltf1Sec = timeframe.in_seconds(ltf1Tf)
+int ltf2Sec = timeframe.in_seconds(ltf2Tf)
+int execSec = timeframe.in_seconds(execTf)
+
+bool htf1Ok = htf1Enable and not na(htf1Sec) and htf1Sec >= chartSec
+bool htf2Ok = htf2Enable and not na(htf2Sec) and htf2Sec >= chartSec
+bool ltf1Ok = ltf1Enable and not na(ltf1Sec) and ltf1Sec >= chartSec
+bool ltf2Ok = ltf2Enable and not na(ltf2Sec) and ltf2Sec >= chartSec
+bool execOk = execEnable and not na(execSec) and execSec >= chartSec
+
+bool htf1Chart = htf1Ok and htf1Sec == chartSec
+bool htf2Chart = htf2Ok and htf2Sec == chartSec
+bool ltf1Chart = ltf1Ok and ltf1Sec == chartSec
+bool ltf2Chart = ltf2Ok and ltf2Sec == chartSec
+bool execChart = execOk and execSec == chartSec
+
+string htf1Req = htf1Ok ? htf1Tf : timeframe.period
+string htf2Req = htf2Ok ? htf2Tf : timeframe.period
+string ltf1Req = ltf1Ok ? ltf1Tf : timeframe.period
+string ltf2Req = ltf2Ok ? ltf2Tf : timeframe.period
+string execReq = execOk ? execTf : timeframe.period
+
+// [1] plus lookahead_on publishes the last closed candle of a higher timeframe
+// on the chart bar that opens the next period. Same-chart timeframes are read
+// from the chart after the candle confirms.
+[htf1O, htf1H, htf1L, htf1C, htf1T] = request.security(
+     syminfo.tickerid, htf1Req, [open[1], high[1], low[1], close[1], time[1]],
+     lookahead = barmerge.lookahead_on)
+[htf2O, htf2H, htf2L, htf2C, htf2T] = request.security(
+     syminfo.tickerid, htf2Req, [open[1], high[1], low[1], close[1], time[1]],
+     lookahead = barmerge.lookahead_on)
+[ltf1O, ltf1H, ltf1L, ltf1C, ltf1T] = request.security(
+     syminfo.tickerid, ltf1Req, [open[1], high[1], low[1], close[1], time[1]],
+     lookahead = barmerge.lookahead_on)
+[ltf2O, ltf2H, ltf2L, ltf2C, ltf2T] = request.security(
+     syminfo.tickerid, ltf2Req, [open[1], high[1], low[1], close[1], time[1]],
+     lookahead = barmerge.lookahead_on)
+[execO, execH, execL, execC, execT] = request.security(
+     syminfo.tickerid, execReq, [open[1], high[1], low[1], close[1], time[1]],
+     lookahead = barmerge.lookahead_on)
+
+// ───────────────────────────────────────────────
+// Types
+// ───────────────────────────────────────────────
+type Zone
+    int kind
+    int dir
+    int slot
+    float top
+    float bot
+    int leftTime
+    int rightTime
+    int bornTime
+    int bornIdx
+    int bornChartBar
+    int bornChartTime
+    bool mitigated
+    int mitigatedTime
+    int fixedEndTime
+    bool invalidated
+    bool inverted
+    bool structureOk
+    int structureKind
+    box bx
+    line eq
+    label lb
+    bool collapsedToLine = false
+    float retestPrice = na
+    int retestTime = na
+    line retestLine = na
+    label retestLabel = na
+    bool chained = false
+    int legId = 0
+    float legEq = na
+
+type Engine
+    array<float> o
+    array<float> h
+    array<float> l
+    array<float> c
+    array<int> t
+    array<Zone> zones
+    int lastTime
+    float swingHigh
+    float swingLow
+    int swingHighIdx
+    int swingLowIdx
+    int brokenHighIdx
+    int brokenLowIdx
+    int structureDir
+    int lastStructIdx
+    int lastStructDir
+    int lastStructKind
+    int closedCount
+    float lastEr
+    float legLow
+    float legHigh
+    float legEq
+    int legId
+    int legDir
+    int legOriginIdx
+    int legBreakIdx
+
+type Retest
+    int dir
+    int slot
+    int eventTime
+    int chartBar
+    float top
+    float bot
+    bool alive
+    float retestPrice
+    int retestTime
+
+var Engine htf1Eng = Engine.new()
+var Engine htf2Eng = Engine.new()
+var Engine ltf1Eng = Engine.new()
+var Engine ltf2Eng = Engine.new()
+var Engine execEng = Engine.new()
+var array<Retest> retests = array.new<Retest>()
+var array<Retest> ltfRetests = array.new<Retest>()
+var int execChainDir = 0
+var int execChainStartBar = na
+var int execChainStartTime = na
+var int execChainLtfSlot = -1
+var float execChainTop = na
+var float execChainBot = na
+var int chainDir = 0
+var int chainStartBar = na
+var int chainStartTime = na
+var int chainHtfSlot = -1
+var float chainTop = na
+var float chainBot = na
+
+// ───────────────────────────────────────────────
+// Helpers
+// ───────────────────────────────────────────────
+f_borderStyle(string styleName) =>
+    styleName == "Dotted" ? line.style_dotted : styleName == "Dashed" ? line.style_dashed : line.style_solid
+
+f_tfName(string tf) =>
+    int sec = timeframe.in_seconds(tf)
+    string name = tf
+    if not na(sec)
+        if sec % 86400 == 0
+            name := str.tostring(sec / 86400) + "D"
+        else if sec % 3600 == 0
+            name := str.tostring(sec / 3600) + "H"
+        else if sec % 60 == 0
+            name := str.tostring(sec / 60) + "M"
+    name
+
+f_kindName(int kind) =>
+    kind == KIND_OB ? "OB" : kind == KIND_FVG ? "FVG" : "IFVG"
+
+f_retestPrice(int dir, float top, float bot) =>
+    dir == DIR_BULL ? math.max(bot, math.min(low, top)) : math.min(top, math.max(high, bot))
+
+f_isHtfSlot(int slot) =>
+    slot == SLOT_HTF1 or slot == SLOT_HTF2
+
+f_isExecSlot(int slot) =>
+    slot == SLOT_EXEC
+
+f_slotTfName(int slot) =>
+    slot == SLOT_HTF1 ? f_tfName(htf1Tf) : slot == SLOT_HTF2 ? f_tfName(htf2Tf) : slot == SLOT_LTF1 ? f_tfName(ltf1Tf) : slot == SLOT_LTF2 ? f_tfName(ltf2Tf) : f_tfName(execTf)
+
+f_zoneCaption(Zone zone) =>
+    string caption = f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
+    if zone.structureOk
+        caption := caption + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
+    caption
+
+f_fillColor(int slot, int kind, int dir) =>
+    bool htf = f_isHtfSlot(slot)
+    color zoneFill = color.gray
+    if htf and kind == KIND_OB
+        zoneFill := dir == DIR_BULL ? htfBullObFill : htfBearObFill
+    else if htf and kind == KIND_FVG
+        zoneFill := dir == DIR_BULL ? htfBullFvgFill : htfBearFvgFill
+    else if htf
+        zoneFill := dir == DIR_BULL ? htfBullIfvgFill : htfBearIfvgFill
+    else if f_isExecSlot(slot) and kind == KIND_OB
+        zoneFill := dir == DIR_BULL ? execBullObFill : execBearObFill
+    else if f_isExecSlot(slot) and kind == KIND_FVG
+        zoneFill := dir == DIR_BULL ? execBullFvgFill : execBearFvgFill
+    else if f_isExecSlot(slot)
+        zoneFill := dir == DIR_BULL ? execBullIfvgFill : execBearIfvgFill
+    else if kind == KIND_OB
+        zoneFill := dir == DIR_BULL ? ltfBullObFill : ltfBearObFill
+    else if kind == KIND_FVG
+        zoneFill := dir == DIR_BULL ? ltfBullFvgFill : ltfBearFvgFill
+    else
+        zoneFill := dir == DIR_BULL ? ltfBullIfvgFill : ltfBearIfvgFill
+    zoneFill
+
+f_borderColor(int slot, int kind, int dir) =>
+    bool htf = f_isHtfSlot(slot)
+    color zoneBorder = color.gray
+    if htf and kind == KIND_OB
+        zoneBorder := dir == DIR_BULL ? htfBullObBorder : htfBearObBorder
+    else if htf and kind == KIND_FVG
+        zoneBorder := dir == DIR_BULL ? htfBullFvgBorder : htfBearFvgBorder
+    else if htf
+        zoneBorder := dir == DIR_BULL ? htfBullIfvgBorder : htfBearIfvgBorder
+    else if f_isExecSlot(slot) and kind == KIND_OB
+        zoneBorder := dir == DIR_BULL ? execBullObBorder : execBearObBorder
+    else if f_isExecSlot(slot) and kind == KIND_FVG
+        zoneBorder := dir == DIR_BULL ? execBullFvgBorder : execBearFvgBorder
+    else if f_isExecSlot(slot)
+        zoneBorder := dir == DIR_BULL ? execBullIfvgBorder : execBearIfvgBorder
+    else if kind == KIND_OB
+        zoneBorder := dir == DIR_BULL ? ltfBullObBorder : ltfBearObBorder
+    else if kind == KIND_FVG
+        zoneBorder := dir == DIR_BULL ? ltfBullFvgBorder : ltfBearFvgBorder
+    else
+        zoneBorder := dir == DIR_BULL ? ltfBullIfvgBorder : ltfBearIfvgBorder
+    zoneBorder
+
+f_kindEnabled(int slot, int kind) =>
+    bool htf = f_isHtfSlot(slot)
+    bool enabled = false
+    if htf and kind == KIND_OB
+        enabled := htfShowOb
+    else if htf and kind == KIND_FVG
+        enabled := htfShowFvg
+    else if htf
+        enabled := htfShowIfvg
+    else if f_isExecSlot(slot) and kind == KIND_OB
+        enabled := execShowOb
+    else if f_isExecSlot(slot) and kind == KIND_FVG
+        enabled := execShowFvg
+    else if f_isExecSlot(slot)
+        enabled := execShowIfvg
+    else if kind == KIND_OB
+        enabled := ltfShowOb
+    else if kind == KIND_FVG
+        enabled := ltfShowFvg
+    else
+        enabled := ltfShowIfvg
+    enabled
+
+f_requireStruct(int slot) =>
+    f_isHtfSlot(slot) ? htfRequireStruct : f_isExecSlot(slot) ? execRequireStruct : ltfRequireStruct
+
+method initEngine(Engine eng) =>
+    eng.o := array.new<float>()
+    eng.h := array.new<float>()
+    eng.l := array.new<float>()
+    eng.c := array.new<float>()
+    eng.t := array.new<int>()
+    eng.zones := array.new<Zone>()
+    eng.lastTime := na
+    eng.swingHigh := na
+    eng.swingLow := na
+    eng.swingHighIdx := na
+    eng.swingLowIdx := na
+    eng.brokenHighIdx := na
+    eng.brokenLowIdx := na
+    eng.structureDir := 0
+    eng.lastStructIdx := na
+    eng.lastStructDir := 0
+    eng.lastStructKind := 0
+    eng.closedCount := 0
+    eng.lastEr := na
+    eng.legLow := na
+    eng.legHigh := na
+    eng.legEq := na
+    eng.legId := 0
+    eng.legDir := 0
+    eng.legOriginIdx := na
+    eng.legBreakIdx := na
+    eng
+
+method histSize(Engine eng) =>
+    array.size(eng.t)
+
+method barAt(Engine eng, int idx) =>
+    [array.get(eng.o, idx), array.get(eng.h, idx), array.get(eng.l, idx), array.get(eng.c, idx), array.get(eng.t, idx)]
+
+method deleteZoneDrawings(Zone zone) =>
+    if not na(zone.bx)
+        box.delete(zone.bx)
+        zone.bx := na
+    if not na(zone.eq)
+        line.delete(zone.eq)
+        zone.eq := na
+    if not na(zone.lb)
+        label.delete(zone.lb)
+        zone.lb := na
+    if not na(zone.retestLine)
+        line.delete(zone.retestLine)
+        zone.retestLine := na
+    if not na(zone.retestLabel)
+        label.delete(zone.retestLabel)
+        zone.retestLabel := na
+    zone
+
+method trimHistory(Engine eng) =>
+    int n = eng.histSize()
+    if n > HIST_CAP
+        int drop = n - HIST_CAP
+        for i = 0 to drop - 1
+            array.shift(eng.o)
+            array.shift(eng.h)
+            array.shift(eng.l)
+            array.shift(eng.c)
+            array.shift(eng.t)
+        if not na(eng.swingHighIdx)
+            eng.swingHighIdx -= drop
+            if eng.swingHighIdx < 0
+                eng.swingHighIdx := na
+                eng.swingHigh := na
+        if not na(eng.swingLowIdx)
+            eng.swingLowIdx -= drop
+            if eng.swingLowIdx < 0
+                eng.swingLowIdx := na
+                eng.swingLow := na
+        if not na(eng.brokenHighIdx)
+            eng.brokenHighIdx -= drop
+            if eng.brokenHighIdx < 0
+                eng.brokenHighIdx := na
+        if not na(eng.brokenLowIdx)
+            eng.brokenLowIdx -= drop
+            if eng.brokenLowIdx < 0
+                eng.brokenLowIdx := na
+        if not na(eng.lastStructIdx)
+            eng.lastStructIdx -= drop
+            if eng.lastStructIdx < 0
+                eng.lastStructIdx := na
+        if not na(eng.legBreakIdx)
+            eng.legBreakIdx -= drop
+            if eng.legBreakIdx < 0
+                eng.legBreakIdx := na
+        if not na(eng.legOriginIdx)
+            eng.legOriginIdx -= drop
+            if eng.legOriginIdx < 0
+                eng.legOriginIdx := na
+        int zc = array.size(eng.zones)
+        if zc > 0
+            for zi = 0 to zc - 1
+                Zone zone = array.get(eng.zones, zi)
+                zone.bornIdx -= drop
+    eng
+
+method zoneExists(Engine eng, int kind, int dir, int leftTime, float top, float bot) =>
+    bool found = false
+    int zc = array.size(eng.zones)
+    if zc > 0
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if zone.kind == kind and zone.dir == dir and zone.leftTime == leftTime and zone.top == top and zone.bot == bot
+                found := true
+                break
+    found
+
+method storeZone(Engine eng, Zone zone) =>
+    if array.size(eng.zones) >= ZONE_CAP
+        int reclaim = -1
+        int zc = array.size(eng.zones)
+        for i = 0 to zc - 1
+            Zone old = array.get(eng.zones, i)
+            if reclaim == -1 and (old.mitigated or old.invalidated or old.inverted)
+                reclaim := i
+        if reclaim == -1
+            reclaim := 0
+        Zone dropped = array.remove(eng.zones, reclaim)
+        dropped.deleteZoneDrawings()
+    array.push(eng.zones, zone)
+    eng
+
+method markStructure(Engine eng, int dir, int kind, int idx) =>
+    eng.lastStructIdx := idx
+    eng.lastStructDir := dir
+    eng.lastStructKind := kind
+    int zc = array.size(eng.zones)
+    if zc > 0
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            bool near = idx - zone.bornIdx <= structureWindow and idx >= zone.bornIdx
+            if zone.dir == dir and near and not zone.structureOk
+                zone.structureOk := true
+                zone.structureKind := kind
+    eng
+
+method confirmPivots(Engine eng) =>
+    int n = eng.histSize()
+    int right = swingLength
+    int left = swingLength
+    if n >= left + right + 1
+        int pivotIdx = n - 1 - right
+        float pivotHigh = array.get(eng.h, pivotIdx)
+        float pivotLow = array.get(eng.l, pivotIdx)
+        bool isHigh = true
+        bool isLow = true
+        for k = 1 to left
+            if array.get(eng.h, pivotIdx - k) >= pivotHigh
+                isHigh := false
+            if array.get(eng.l, pivotIdx - k) <= pivotLow
+                isLow := false
+        for k = 1 to right
+            if array.get(eng.h, pivotIdx + k) > pivotHigh
+                isHigh := false
+            if array.get(eng.l, pivotIdx + k) < pivotLow
+                isLow := false
+        if isHigh
+            eng.swingHigh := pivotHigh
+            eng.swingHighIdx := pivotIdx
+        if isLow
+            eng.swingLow := pivotLow
+            eng.swingLowIdx := pivotIdx
+    eng
+
+method detectStructure(Engine eng) =>
+    int n = eng.histSize()
+    if n >= 2
+        float cl = array.get(eng.c, n - 1)
+        float prevCl = array.get(eng.c, n - 2)
+        bool bullBreak = not na(eng.swingHigh) and cl > eng.swingHigh and prevCl <= eng.swingHigh and (na(eng.brokenHighIdx) or eng.brokenHighIdx != eng.swingHighIdx)
+        bool bearBreak = not na(eng.swingLow) and cl < eng.swingLow and prevCl >= eng.swingLow and (na(eng.brokenLowIdx) or eng.brokenLowIdx != eng.swingLowIdx)
+        if bullBreak
+            int kind = eng.structureDir == DIR_BULL ? STRUCT_BOS : STRUCT_MSS
+            eng.structureDir := DIR_BULL
+            eng.brokenHighIdx := eng.swingHighIdx
+            eng.markStructure(DIR_BULL, kind, n - 1)
+        if bearBreak
+            int kind = eng.structureDir == DIR_BEAR ? STRUCT_BOS : STRUCT_MSS
+            eng.structureDir := DIR_BEAR
+            eng.brokenLowIdx := eng.swingLowIdx
+            eng.markStructure(DIR_BEAR, kind, n - 1)
+    eng
+
+method findOpposingOb(Engine eng, int dir, int fromIdx) =>
+    int found = -1
+    int n = eng.histSize()
+    int start = math.max(0, fromIdx - obLookback)
+    if fromIdx >= 0 and fromIdx < n
+        for idx = fromIdx to start
+            float o = array.get(eng.o, idx)
+            float c = array.get(eng.c, idx)
+            bool opposing = dir == DIR_BULL ? c < o : c > o
+            if found == -1 and opposing
+                found := idx
+    found
+
+method kaufmanEr(Engine eng) =>
+    float er = na
+    int n = eng.histSize()
+    if n >= erLength + 1
+        float newest = array.get(eng.c, n - 1)
+        float past = array.get(eng.c, n - 1 - erLength)
+        float numerator = math.abs(newest - past)
+        float denominator = 0.0
+        for i = 0 to erLength - 1
+            float currentClose = array.get(eng.c, n - 1 - i)
+            float previousClose = array.get(eng.c, n - 2 - i)
+            denominator += math.abs(currentClose - previousClose)
+        er := denominator == 0.0 ? 0.0 : numerator / denominator
+    er
+
+method updateEr(Engine eng) =>
+    eng.lastEr := eng.kaufmanEr()
+    eng
+
+method erAllows(Engine eng, int slot) =>
+    bool apply = useKaufmanEr and (f_isHtfSlot(slot) ? erApplyHtf : f_isExecSlot(slot) ? erApplyExec : erApplyLtf)
+    not apply or (not na(eng.lastEr) and eng.lastEr >= minEr)
+
+f_chainAlive() =>
+    bool alive = false
+    if useChain and chainDir != 0 and not na(chainStartBar)
+        bool windowOk = chainWindowBars == 0 or bar_index - chainStartBar <= chainWindowBars
+        bool htfStill = true
+        if chainNeedActiveHtf and not na(chainTop) and not na(chainBot)
+            htfStill := chainDir == DIR_BULL ? close >= chainBot : close <= chainTop
+        alive := windowOk and htfStill
+    alive
+
+f_ltfChained(Zone zone) =>
+    bool ok = true
+    if useChain
+        ok := false
+        if f_chainAlive() and zone.dir == chainDir and not na(chainStartTime) and zone.bornTime >= chainStartTime
+            ok := true
+        if not ok
+            int rc = array.size(retests)
+            if rc > 0
+                for i = rc - 1 to 0
+                    Retest ev = array.get(retests, i)
+                    bool sameDir = ev.dir == zone.dir
+                    bool after = zone.bornTime >= ev.eventTime
+                    bool inWindow = chainWindowBars == 0 or zone.bornChartBar - ev.chartBar <= chainWindowBars
+                    if sameDir and after and inWindow
+                        ok := true
+                        break
+    ok
+
+f_execChainAlive() =>
+    bool alive = false
+    if execChainDir != 0 and not na(execChainStartBar)
+        bool windowOk = execChainWindowBars == 0 or bar_index - execChainStartBar <= execChainWindowBars
+        bool ltfStill = true
+        if execChainNeedActiveLtf and not na(execChainTop) and not na(execChainBot)
+            ltfStill := execChainDir == DIR_BULL ? close >= execChainBot : close <= execChainTop
+        alive := windowOk and ltfStill
+    alive
+
+f_execChained(Zone zone) =>
+    bool ok = false
+    if f_execChainAlive() and zone.dir == execChainDir and not na(execChainStartTime) and zone.bornTime >= execChainStartTime
+        ok := true
+    if not ok
+        int rc = array.size(ltfRetests)
+        if rc > 0
+            for i = rc - 1 to 0
+                Retest ev = array.get(ltfRetests, i)
+                bool sameDir = ev.dir == zone.dir
+                bool after = zone.bornTime >= ev.eventTime
+                bool inWindow = execChainWindowBars == 0 or zone.bornChartBar - ev.chartBar <= execChainWindowBars
+                bool parentOk = not execChainNeedActiveLtf or ev.alive
+                if sameDir and after and inWindow and parentOk
+                    ok := true
+                    break
+    ok
+
+method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, int leftTime, int rightTime, int bornTime, int bornIdx) =>
+    if top > bot and eng.erAllows(slot) and not eng.zoneExists(kind, dir, leftTime, top, bot)
+        bool already = false
+        if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
+            already := true
+        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na, false, 0, na)
+        zone.chained := f_isHtfSlot(slot) ? true : f_isExecSlot(slot) ? f_execChained(zone) : f_ltfChained(zone)
+        zone.legId := eng.legId
+        zone.legEq := eng.legEq
+        eng.storeZone(zone)
+    eng
+
+method detectFvgAndOb(Engine eng, int slot) =>
+    int n = eng.histSize()
+    if n >= 3
+        float h2 = array.get(eng.h, n - 3)
+        float l2 = array.get(eng.l, n - 3)
+        float h0 = array.get(eng.h, n - 1)
+        float l0 = array.get(eng.l, n - 1)
+        float bodyHigh2 = math.max(array.get(eng.o, n - 3), array.get(eng.c, n - 3))
+        float bodyLow2 = math.min(array.get(eng.o, n - 3), array.get(eng.c, n - 3))
+        float bodyHigh0 = math.max(array.get(eng.o, n - 1), array.get(eng.c, n - 1))
+        float bodyLow0 = math.min(array.get(eng.o, n - 1), array.get(eng.c, n - 1))
+        int t0 = array.get(eng.t, n - 1)
+        float bullGapTop = fvgBodyMode ? bodyLow0 : l0
+        float bullGapBot = fvgBodyMode ? bodyHigh2 : h2
+        float bearGapTop = fvgBodyMode ? bodyLow2 : l2
+        float bearGapBot = fvgBodyMode ? bodyHigh0 : h0
+        bool bullFvg = bullGapTop > bullGapBot
+        bool bearFvg = bearGapBot < bearGapTop
+        if bullFvg
+            eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t0, t0, t0, n - 1)
+            int obIdx = eng.findOpposingOb(DIR_BULL, n - 3)
+            if obIdx >= 0
+                eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
+        if bearFvg
+            eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t0, t0, t0, n - 1)
+            int obIdx = eng.findOpposingOb(DIR_BEAR, n - 3)
+            if obIdx >= 0
+                eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
+        float c0 = array.get(eng.c, n - 1)
+        float o0 = array.get(eng.o, n - 1)
+        float hPrev = array.get(eng.h, n - 2)
+        float lPrev = array.get(eng.l, n - 2)
+        bool bullDisp = c0 > o0 and c0 > hPrev
+        bool bearDisp = c0 < o0 and c0 < lPrev
+        if bullDisp and not bullFvg
+            int obIdx = eng.findOpposingOb(DIR_BULL, n - 2)
+            if obIdx >= 0
+                eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
+        if bearDisp and not bearFvg
+            int obIdx = eng.findOpposingOb(DIR_BEAR, n - 2)
+            if obIdx >= 0
+                eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
+    eng
+
+method detectIfvg(Engine eng, int slot) =>
+    int n = eng.histSize()
+    int zc = array.size(eng.zones)
+    if n >= 1 and zc > 0
+        float cl = array.get(eng.c, n - 1)
+        int bornIdx = n - 1
+        int bornTime = array.get(eng.t, n - 1)
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if zone.kind == KIND_FVG and not zone.inverted and bornIdx > zone.bornIdx
+                bool invertBull = zone.dir == DIR_BEAR and cl > zone.top
+                bool invertBear = zone.dir == DIR_BULL and cl < zone.bot
+                if invertBull or invertBear
+                    zone.inverted := true
+                    zone.invalidated := true
+                    if not zone.mitigated
+                        zone.mitigated := true
+                        zone.mitigatedTime := time_close
+                    int newDir = invertBull ? DIR_BULL : DIR_BEAR
+                    eng.addZone(slot, KIND_IFVG, newDir, zone.top, zone.bot, zone.leftTime, bornTime, bornTime, bornIdx)
+    eng
+
+method mitigateOnBar(Engine eng) =>
+    int n = eng.histSize()
+    int zc = array.size(eng.zones)
+    if n >= 1 and zc > 0
+        float cl = array.get(eng.c, n - 1)
+        int idx = n - 1
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if not zone.invalidated and idx > zone.bornIdx
+                bool broken = zone.dir == DIR_BULL ? cl < zone.bot : cl > zone.top
+                if broken
+                    zone.invalidated := true
+    eng
+
+method mitigateOnChart(Engine eng) =>
+    int zc = array.size(eng.zones)
+    if barstate.isconfirmed and zc > 0
+        float depth = mitigationPct / 100.0
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if not zone.mitigated and bar_index > zone.bornChartBar
+                float zoneSpan = zone.top - zone.bot
+                float threshold = zone.dir == DIR_BULL ? zone.top - zoneSpan * depth : zone.bot + zoneSpan * depth
+                bool hit = zone.dir == DIR_BULL ? low <= threshold : high >= threshold
+                if hit
+                    zone.mitigated := true
+                    zone.mitigatedTime := time_close
+    eng
+
+method refreshLegEq(Engine eng) =>
+    int zc = array.size(eng.zones)
+    if zc > 0 and not na(eng.legEq)
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if zone.legId == eng.legId
+                zone.legEq := eng.legEq
+    eng
+
+method bindImpulseZones(Engine eng, int breakIdx) =>
+    int zc = array.size(eng.zones)
+    if zc > 0 and not na(eng.legEq)
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            bool inImpulse = zone.dir == eng.legDir and zone.bornIdx <= breakIdx and breakIdx - zone.bornIdx <= structureWindow
+            if inImpulse
+                zone.legId := eng.legId
+                zone.legEq := eng.legEq
+    eng
+
+method updateLeg(Engine eng, float barHigh, float barLow) =>
+    bool started = false
+    int n = eng.histSize()
+    int breakIdx = n - 1
+    bool newBreak = not na(eng.lastStructIdx) and eng.lastStructIdx == breakIdx and (na(eng.legBreakIdx) or eng.legBreakIdx != eng.lastStructIdx)
+    if newBreak and eng.lastStructDir == DIR_BULL
+        started := true
+        eng.legDir := DIR_BULL
+        eng.legBreakIdx := breakIdx
+        eng.legId += 1
+        int fromIdx = eng.brokenHighIdx
+        if na(fromIdx) or fromIdx < 0 or fromIdx > breakIdx
+            fromIdx := math.max(0, breakIdx - structureWindow)
+        eng.legOriginIdx := fromIdx
+        float lo = array.get(eng.l, fromIdx)
+        for i = fromIdx to breakIdx
+            lo := math.min(lo, array.get(eng.l, i))
+        if not na(eng.swingLow)
+            lo := math.min(lo, eng.swingLow)
+        eng.legLow := lo
+        eng.legHigh := barHigh
+    else if newBreak and eng.lastStructDir == DIR_BEAR
+        started := true
+        eng.legDir := DIR_BEAR
+        eng.legBreakIdx := breakIdx
+        eng.legId += 1
+        int fromIdx = eng.brokenLowIdx
+        if na(fromIdx) or fromIdx < 0 or fromIdx > breakIdx
+            fromIdx := math.max(0, breakIdx - structureWindow)
+        eng.legOriginIdx := fromIdx
+        float hi = array.get(eng.h, fromIdx)
+        for i = fromIdx to breakIdx
+            hi := math.max(hi, array.get(eng.h, i))
+        if not na(eng.swingHigh)
+            hi := math.max(hi, eng.swingHigh)
+        eng.legHigh := hi
+        eng.legLow := barLow
+    if not started and eng.legDir == DIR_BULL and not na(eng.legHigh)
+        eng.legHigh := math.max(eng.legHigh, barHigh)
+    if not started and eng.legDir == DIR_BEAR and not na(eng.legLow)
+        eng.legLow := math.min(eng.legLow, barLow)
+    if not na(eng.legHigh) and not na(eng.legLow) and eng.legHigh > eng.legLow
+        eng.legEq := (eng.legHigh + eng.legLow) * 0.5
+        if started
+            eng.bindImpulseZones(breakIdx)
+        eng.refreshLegEq()
+    eng
+
+method onClosedBar(Engine eng, int slot, float o, float h, float l, float c, int t) =>
+    if not na(t) and not na(c) and (na(eng.lastTime) or t != eng.lastTime)
+        array.push(eng.o, o)
+        array.push(eng.h, h)
+        array.push(eng.l, l)
+        array.push(eng.c, c)
+        array.push(eng.t, t)
+        eng.lastTime := t
+        eng.closedCount += 1
+        eng.trimHistory()
+        eng.updateEr()
+        eng.confirmPivots()
+        eng.detectStructure()
+        eng.updateLeg(h, l)
+        eng.detectFvgAndOb(slot)
+        eng.detectIfvg(slot)
+        eng.mitigateOnBar()
+        true
+    else
+        false
+
+method htfRetestOnChart(Engine eng, int slot) =>
+    bool found = false
+    int foundDir = 0
+    float foundTop = na
+    float foundBot = na
+    int zc = array.size(eng.zones)
+    if zc > 0 and barstate.isconfirmed
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if zone.invalidated or zone.inverted
+                continue
+            bool active = true
+            bool touched = high >= zone.bot and low <= zone.top
+            bool afterBirth = time > zone.bornTime
+            if active and touched and afterBirth
+                bool already = false
+                int rc = array.size(retests)
+                if rc > 0
+                    Retest last = array.get(retests, rc - 1)
+                    already := last.slot == slot and last.dir == zone.dir and last.eventTime == time and last.top == zone.top and last.bot == zone.bot
+                float touchPrice = f_retestPrice(zone.dir, zone.top, zone.bot)
+                if not already
+                    if array.size(retests) >= RETEST_CAP
+                        array.shift(retests)
+                    array.push(retests, Retest.new(zone.dir, slot, time, bar_index, zone.top, zone.bot, true, touchPrice, time))
+                found := true
+                foundDir := zone.dir
+                foundTop := zone.top
+                foundBot := zone.bot
+    [found, foundDir, foundTop, foundBot]
+
+f_erText(Engine eng, bool slotOk, bool apply) =>
+    string txt = "n/a"
+    if slotOk and not na(eng.lastEr)
+        txt := str.tostring(eng.lastEr, "#.##")
+        if apply
+            txt := txt + (eng.lastEr >= minEr ? " pass" : " fail")
+        else
+            txt := txt + " off"
+    txt
+
+method ltfRetestOnChart(Engine eng, int slot) =>
+    bool found = false
+    int foundDir = 0
+    float foundTop = na
+    float foundBot = na
+    int zc = array.size(eng.zones)
+    if zc > 0 and barstate.isconfirmed
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            bool active = not zone.invalidated and not zone.inverted
+            if zone.invalidated or zone.inverted
+                continue
+            bool chainedParent = not useChain or zone.chained
+            bool touched = high >= zone.bot and low <= zone.top
+            bool afterBirth = time > zone.bornTime
+            if active and chainedParent and touched and afterBirth
+                bool already = false
+                int rc = array.size(ltfRetests)
+                if rc > 0
+                    Retest last = array.get(ltfRetests, rc - 1)
+                    already := last.slot == slot and last.dir == zone.dir and last.eventTime == time and last.top == zone.top and last.bot == zone.bot
+                float touchPrice = f_retestPrice(zone.dir, zone.top, zone.bot)
+                if not already
+                    if array.size(ltfRetests) >= RETEST_CAP
+                        array.shift(ltfRetests)
+                    array.push(ltfRetests, Retest.new(zone.dir, slot, time, bar_index, zone.top, zone.bot, true, touchPrice, time))
+                found := true
+                foundDir := zone.dir
+                foundTop := zone.top
+                foundBot := zone.bot
+    [found, foundDir, foundTop, foundBot]
+
+method invalidateLtfRetests(Engine eng, int slot) =>
+    int rc = array.size(ltfRetests)
+    if rc > 0
+        for i = 0 to rc - 1
+            Retest ev = array.get(ltfRetests, i)
+            if ev.slot == slot and ev.alive
+                bool still = false
+                int zc = array.size(eng.zones)
+                if zc > 0
+                    for zi = 0 to zc - 1
+                        Zone zone = array.get(eng.zones, zi)
+                        if zone.dir == ev.dir and zone.top == ev.top and zone.bot == ev.bot and not zone.invalidated
+                            still := true
+                ev.alive := still
+    eng
+
+f_maxVisible(int slot) =>
+    f_isHtfSlot(slot) ? htfMaxVisible : f_isExecSlot(slot) ? execMaxVisible : ltfMaxVisible
+
+f_pdApplies(int slot) =>
+    useLegPdFilter and (f_isHtfSlot(slot) ? pdApplyHtf : f_isExecSlot(slot) ? pdApplyExec : pdApplyLtf)
+
+f_pdHidden(Zone zone) =>
+    bool hidden = false
+    if f_pdApplies(zone.slot) and not na(zone.legEq)
+        hidden := zone.dir == DIR_BULL ? zone.bot >= zone.legEq : zone.top <= zone.legEq
+    hidden
+
+f_pdDrawTop(Zone zone) =>
+    float drawTop = zone.top
+    if f_pdApplies(zone.slot) and pdTrimAtEq and not na(zone.legEq) and zone.dir == DIR_BULL and zone.bot < zone.legEq and zone.top > zone.legEq
+        drawTop := zone.legEq
+    drawTop
+
+f_pdDrawBot(Zone zone) =>
+    float drawBot = zone.bot
+    if f_pdApplies(zone.slot) and pdTrimAtEq and not na(zone.legEq) and zone.dir == DIR_BEAR and zone.top > zone.legEq and zone.bot < zone.legEq
+        drawBot := zone.legEq
+    drawBot
+
+f_zoneVisible(Zone zone) =>
+    bool kindOn = f_kindEnabled(zone.slot, zone.kind)
+    bool structOn = not f_requireStruct(zone.slot) or zone.structureOk
+    bool mitOk = not hideMitigated or not zone.mitigated
+    bool invertOk = zone.kind != KIND_FVG or not zone.inverted or f_kindEnabled(zone.slot, KIND_FVG)
+    bool chainOk = f_isHtfSlot(zone.slot) or zone.chained
+    bool fvgKeep = zone.kind != KIND_FVG or not zone.inverted
+    bool pdOk = not f_pdHidden(zone)
+    kindOn and structOn and mitOk and chainOk and fvgKeep and invertOk and pdOk
+
+method updateFixedEnd(Engine eng, int extendBars) =>
+    if not extendUntilMitigated
+        int zc = array.size(eng.zones)
+        if zc > 0
+            for i = 0 to zc - 1
+                Zone zone = array.get(eng.zones, i)
+                if na(zone.fixedEndTime)
+                    int barsPassed = bar_index - zone.bornChartBar
+                    if barsPassed > extendBars
+                        int offset = barsPassed - extendBars
+                        zone.fixedEndTime := time_close[offset]
+    eng
+
+method refreshChained(Engine eng) =>
+    int zc = array.size(eng.zones)
+    if zc > 0
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            zone.chained := f_isHtfSlot(zone.slot) ? true : f_isExecSlot(zone.slot) ? f_execChained(zone) : f_ltfChained(zone)
+    eng
+
+method collapseOnChart(Engine eng) =>
+    if collapseRetestedArray and barstate.isconfirmed
+        int zc = array.size(eng.zones)
+        if zc > 0
+            for i = 0 to zc - 1
+                Zone zone = array.get(eng.zones, i)
+                if not zone.collapsedToLine and not zone.invalidated and not zone.inverted and time > zone.bornTime and high >= zone.bot and low <= zone.top
+                    zone.retestPrice := f_retestPrice(zone.dir, zone.top, zone.bot)
+                    zone.retestTime := time
+                    zone.collapsedToLine := true
+    eng
+
+method drawZone(Zone zone, int drawnCount) =>
+    bool visible = f_zoneVisible(zone) and drawnCount < f_maxVisible(zone.slot)
+    if not visible
+        zone.deleteZoneDrawings()
+    else
+        color zoneFill = f_fillColor(zone.slot, zone.kind, zone.dir)
+        color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
+        int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : f_isExecSlot(zone.slot) ? execBorderWidth : ltfBorderWidth
+        string boxBorderStyle = f_borderStyle(borderStyleName)
+        int extendBars = f_isHtfSlot(zone.slot) ? htfExtendBars : f_isExecSlot(zone.slot) ? execExtendBars : ltfExtendBars
+        int rightEdge = zone.rightTime
+        if extendUntilMitigated
+            if zone.mitigated and not na(zone.mitigatedTime)
+                rightEdge := zone.mitigatedTime
+            else
+                rightEdge := time_close
+        else
+            int barsPassed = bar_index - zone.bornChartBar
+            if barsPassed <= extendBars
+                rightEdge := time_close
+            else
+                if na(zone.fixedEndTime)
+                    int offset = barsPassed - extendBars
+                    zone.fixedEndTime := time_close[offset]
+                rightEdge := zone.fixedEndTime
+        float drawTop = f_pdDrawTop(zone)
+        float drawBot = f_pdDrawBot(zone)
+        float linePrice = zone.retestPrice
+        if not na(linePrice)
+            linePrice := math.max(drawBot, math.min(linePrice, drawTop))
+        bool drawAsLine = collapseRetestedArray and zone.collapsedToLine and not na(linePrice) and not na(zone.retestTime)
+        if drawAsLine
+            if not na(zone.bx)
+                box.delete(zone.bx)
+                zone.bx := na
+            if not na(zone.eq)
+                line.delete(zone.eq)
+                zone.eq := na
+            if na(zone.retestLine)
+                zone.retestLine := line.new(zone.leftTime, linePrice, zone.retestTime, linePrice, xloc = xloc.bar_time,
+                     color = zoneBorder, width = borderWidth)
+            else
+                line.set_xy1(zone.retestLine, zone.leftTime, linePrice)
+                line.set_xy2(zone.retestLine, zone.retestTime, linePrice)
+                line.set_color(zone.retestLine, zoneBorder)
+                line.set_width(zone.retestLine, borderWidth)
+            if showLabels
+                string caption = f_zoneCaption(zone)
+                if na(zone.retestLabel)
+                    zone.retestLabel := label.new(zone.retestTime, linePrice, caption, xloc = xloc.bar_time,
+                         style = label.style_none, color = color.new(color.white, 100), textcolor = labelTextColor, size = size.tiny)
+                else
+                    label.set_xy(zone.retestLabel, zone.retestTime, linePrice)
+                    label.set_text(zone.retestLabel, caption)
+                    label.set_textcolor(zone.retestLabel, labelTextColor)
+                    label.set_style(zone.retestLabel, label.style_none)
+                    label.set_color(zone.retestLabel, color.new(color.white, 100))
+            else if not na(zone.retestLabel)
+                label.delete(zone.retestLabel)
+                zone.retestLabel := na
+        else
+            if not na(zone.retestLine)
+                line.delete(zone.retestLine)
+                zone.retestLine := na
+            if not na(zone.retestLabel)
+                label.delete(zone.retestLabel)
+                zone.retestLabel := na
+        if not drawAsLine
+            if na(zone.bx)
+                zone.bx := box.new(zone.leftTime, drawTop, rightEdge, drawBot, xloc = xloc.bar_time,
+                     border_color = zoneBorder, border_width = borderWidth, border_style = boxBorderStyle,
+                     bgcolor = zoneFill, extend = extend.none, text_color = labelTextColor)
+            else
+                box.set_lefttop(zone.bx, zone.leftTime, drawTop)
+                box.set_rightbottom(zone.bx, rightEdge, drawBot)
+                box.set_bgcolor(zone.bx, zoneFill)
+                box.set_border_color(zone.bx, zoneBorder)
+                box.set_border_width(zone.bx, borderWidth)
+                box.set_border_style(zone.bx, boxBorderStyle)
+            bool eqOn = f_isHtfSlot(zone.slot) ? showEqHtf : f_isExecSlot(zone.slot) ? showEqExec : showEqLtf
+            float mid = (drawTop + drawBot) * 0.5
+            color eqCol = f_isHtfSlot(zone.slot) ? eqHtfColor : f_isExecSlot(zone.slot) ? eqExecColor : eqLtfColor
+            string eqStyle = f_borderStyle(eqStyleName)
+            if eqOn
+                if na(zone.eq)
+                    zone.eq := line.new(zone.leftTime, mid, rightEdge, mid, xloc = xloc.bar_time,
+                         color = eqCol, style = eqStyle, width = eqWidth)
+                else
+                    line.set_xy1(zone.eq, zone.leftTime, mid)
+                    line.set_xy2(zone.eq, rightEdge, mid)
+                    line.set_color(zone.eq, eqCol)
+                    line.set_style(zone.eq, eqStyle)
+                    line.set_width(zone.eq, eqWidth)
+            else if not na(zone.eq)
+                line.delete(zone.eq)
+                zone.eq := na
+            string zoneCaption = showLabels ? f_zoneCaption(zone) : ""
+            box.set_text(zone.bx, zoneCaption)
+            box.set_text_color(zone.bx, labelTextColor)
+            box.set_text_halign(zone.bx, text.align_right)
+            box.set_text_valign(zone.bx, text.align_center)
+            box.set_text_size(zone.bx, size.tiny)
+        if not na(zone.lb)
+            label.delete(zone.lb)
+            zone.lb := na
+    zone
+
+f_execDrawnMatch(Zone zone) =>
+    bool hit = false
+    if execOk
+        int zc = array.size(execEng.zones)
+        int drawn = 0
+        if zc > 0
+            for i = zc - 1 to 0
+                Zone ex = array.get(execEng.zones, i)
+                if f_zoneVisible(ex) and drawn < execMaxVisible
+                    drawn += 1
+                    if ex.kind == zone.kind and ex.dir == zone.dir and ex.leftTime == zone.leftTime and ex.top == zone.top and ex.bot == zone.bot
+                        hit := true
+    hit
+
+method renderEngine(Engine eng) =>
+    int zc = array.size(eng.zones)
+    int drawn = 0
+    if zc > 0
+        for i = zc - 1 to 0
+            Zone zone = array.get(eng.zones, i)
+            // Count only arrays that already passed the display filters, newest first.
+            // Hidden arrays stay in memory so IFVG inversion and HTF retests still see them.
+            // An LTF array that matches a drawn Exec array stays stored, but it is not drawn and does not use an LTF slot.
+            bool coveredByExec = not f_isHtfSlot(zone.slot) and not f_isExecSlot(zone.slot) and f_execDrawnMatch(zone)
+            if f_zoneVisible(zone) and not coveredByExec and drawn < f_maxVisible(zone.slot)
+                zone.drawZone(drawn)
+                drawn += 1
+            else
+                zone.deleteZoneDrawings()
+    eng
+
+method invalidateChainRetests(Engine eng, int slot) =>
+    int rc = array.size(retests)
+    if rc > 0
+        for i = 0 to rc - 1
+            Retest ev = array.get(retests, i)
+            if ev.slot == slot and ev.alive
+                bool still = false
+                int zc = array.size(eng.zones)
+                if zc > 0
+                    for zi = 0 to zc - 1
+                        Zone zone = array.get(eng.zones, zi)
+                        if zone.dir == ev.dir and zone.top == ev.top and zone.bot == ev.bot and not zone.invalidated
+                            still := true
+                ev.alive := still
+    eng
+
+method chainZoneAlive(Engine eng, float top, float bot) =>
+    bool alive = false
+    int zc = array.size(eng.zones)
+    if zc > 0 and not na(top) and not na(bot)
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if zone.top == top and zone.bot == bot and not zone.invalidated
+                alive := true
+    alive
+
+// ───────────────────────────────────────────────
+// Runtime
+// ───────────────────────────────────────────────
+if barstate.isfirst
+    htf1Eng.initEngine()
+    htf2Eng.initEngine()
+    ltf1Eng.initEngine()
+    ltf2Eng.initEngine()
+    execEng.initEngine()
+
+bool htf1New = false
+bool htf2New = false
+if htf1Ok
+    if htf1Chart and barstate.isconfirmed
+        htf1New := htf1Eng.onClosedBar(SLOT_HTF1, open, high, low, close, time)
+    else if not htf1Chart
+        htf1New := htf1Eng.onClosedBar(SLOT_HTF1, htf1O, htf1H, htf1L, htf1C, htf1T)
+
+if htf2Ok
+    if htf2Chart and barstate.isconfirmed
+        htf2New := htf2Eng.onClosedBar(SLOT_HTF2, open, high, low, close, time)
+    else if not htf2Chart
+        htf2New := htf2Eng.onClosedBar(SLOT_HTF2, htf2O, htf2H, htf2L, htf2C, htf2T)
+
+if htf1Ok
+    htf1Eng.mitigateOnChart()
+    htf1Eng.collapseOnChart()
+    if useChain
+        [htf1Retest, htf1RetestDir, htf1RetestTop, htf1RetestBot] = htf1Eng.htfRetestOnChart(SLOT_HTF1)
+        if htf1New
+            htf1Eng.invalidateChainRetests(SLOT_HTF1)
+        if htf1Retest
+            chainDir := htf1RetestDir
+            chainStartBar := bar_index
+            chainStartTime := time
+            chainHtfSlot := SLOT_HTF1
+            chainTop := htf1RetestTop
+            chainBot := htf1RetestBot
+if htf2Ok
+    htf2Eng.mitigateOnChart()
+    htf2Eng.collapseOnChart()
+    if useChain
+        [htf2Retest, htf2RetestDir, htf2RetestTop, htf2RetestBot] = htf2Eng.htfRetestOnChart(SLOT_HTF2)
+        if htf2New
+            htf2Eng.invalidateChainRetests(SLOT_HTF2)
+        if htf2Retest
+            chainDir := htf2RetestDir
+            chainStartBar := bar_index
+            chainStartTime := time
+            chainHtfSlot := SLOT_HTF2
+            chainTop := htf2RetestTop
+            chainBot := htf2RetestBot
+
+if chainNeedActiveHtf and chainHtfSlot == SLOT_HTF1 and htf1Ok and not htf1Eng.chainZoneAlive(chainTop, chainBot)
+    chainDir := 0
+    chainStartBar := na
+    chainStartTime := na
+if chainNeedActiveHtf and chainHtfSlot == SLOT_HTF2 and htf2Ok and not htf2Eng.chainZoneAlive(chainTop, chainBot)
+    chainDir := 0
+    chainStartBar := na
+    chainStartTime := na
+
+if useChain and not f_chainAlive() and chainDir != 0
+    chainDir := 0
+
+bool ltf1New = false
+bool ltf2New = false
+if ltf1Ok
+    if ltf1Chart and barstate.isconfirmed
+        ltf1New := ltf1Eng.onClosedBar(SLOT_LTF1, open, high, low, close, time)
+    else if not ltf1Chart
+        ltf1New := ltf1Eng.onClosedBar(SLOT_LTF1, ltf1O, ltf1H, ltf1L, ltf1C, ltf1T)
+    ltf1Eng.mitigateOnChart()
+    ltf1Eng.collapseOnChart()
+
+if ltf2Ok
+    if ltf2Chart and barstate.isconfirmed
+        ltf2New := ltf2Eng.onClosedBar(SLOT_LTF2, open, high, low, close, time)
+    else if not ltf2Chart
+        ltf2New := ltf2Eng.onClosedBar(SLOT_LTF2, ltf2O, ltf2H, ltf2L, ltf2C, ltf2T)
+    ltf2Eng.mitigateOnChart()
+    ltf2Eng.collapseOnChart()
+
+if ltf1Ok and execOk
+    [ltf1Retest, ltf1RetestDir, ltf1RetestTop, ltf1RetestBot] = ltf1Eng.ltfRetestOnChart(SLOT_LTF1)
+    if ltf1New
+        ltf1Eng.invalidateLtfRetests(SLOT_LTF1)
+    if ltf1Retest
+        execChainDir := ltf1RetestDir
+        execChainStartBar := bar_index
+        execChainStartTime := time
+        execChainLtfSlot := SLOT_LTF1
+        execChainTop := ltf1RetestTop
+        execChainBot := ltf1RetestBot
+if ltf2Ok and execOk
+    [ltf2Retest, ltf2RetestDir, ltf2RetestTop, ltf2RetestBot] = ltf2Eng.ltfRetestOnChart(SLOT_LTF2)
+    if ltf2New
+        ltf2Eng.invalidateLtfRetests(SLOT_LTF2)
+    if ltf2Retest
+        execChainDir := ltf2RetestDir
+        execChainStartBar := bar_index
+        execChainStartTime := time
+        execChainLtfSlot := SLOT_LTF2
+        execChainTop := ltf2RetestTop
+        execChainBot := ltf2RetestBot
+
+if execChainNeedActiveLtf and execChainLtfSlot == SLOT_LTF1 and ltf1Ok and not ltf1Eng.chainZoneAlive(execChainTop, execChainBot)
+    execChainDir := 0
+    execChainStartBar := na
+    execChainStartTime := na
+if execChainNeedActiveLtf and execChainLtfSlot == SLOT_LTF2 and ltf2Ok and not ltf2Eng.chainZoneAlive(execChainTop, execChainBot)
+    execChainDir := 0
+    execChainStartBar := na
+    execChainStartTime := na
+if not f_execChainAlive() and execChainDir != 0
+    execChainDir := 0
+
+if execOk
+    if execChart and barstate.isconfirmed
+        execEng.onClosedBar(SLOT_EXEC, open, high, low, close, time)
+    else if not execChart
+        execEng.onClosedBar(SLOT_EXEC, execO, execH, execL, execC, execT)
+    execEng.mitigateOnChart()
+
+if htf1Ok
+    htf1Eng.updateFixedEnd(htfExtendBars)
+if htf2Ok
+    htf2Eng.updateFixedEnd(htfExtendBars)
+if ltf1Ok
+    ltf1Eng.updateFixedEnd(ltfExtendBars)
+if ltf2Ok
+    ltf2Eng.updateFixedEnd(ltfExtendBars)
+if execOk
+    execEng.updateFixedEnd(execExtendBars)
+
+if barstate.islast
+    if ltf1Ok
+        ltf1Eng.refreshChained()
+    if ltf2Ok
+        ltf2Eng.refreshChained()
+    if execOk
+        execEng.refreshChained()
+    if htf1Ok
+        htf1Eng.renderEngine()
+    else if array.size(htf1Eng.zones) > 0
+        int zc1 = array.size(htf1Eng.zones)
+        for i = 0 to zc1 - 1
+            Zone zone = array.get(htf1Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if htf2Ok
+        htf2Eng.renderEngine()
+    else if array.size(htf2Eng.zones) > 0
+        int zc2 = array.size(htf2Eng.zones)
+        for i = 0 to zc2 - 1
+            Zone zone = array.get(htf2Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if execOk
+        execEng.renderEngine()
+    else if array.size(execEng.zones) > 0
+        int zc5 = array.size(execEng.zones)
+        for i = 0 to zc5 - 1
+            Zone zone = array.get(execEng.zones, i)
+            zone.deleteZoneDrawings()
+    if ltf1Ok
+        ltf1Eng.renderEngine()
+    else if array.size(ltf1Eng.zones) > 0
+        int zc3 = array.size(ltf1Eng.zones)
+        for i = 0 to zc3 - 1
+            Zone zone = array.get(ltf1Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if ltf2Ok
+        ltf2Eng.renderEngine()
+    else if array.size(ltf2Eng.zones) > 0
+        int zc4 = array.size(ltf2Eng.zones)
+        for i = 0 to zc4 - 1
+            Zone zone = array.get(ltf2Eng.zones, i)
+            zone.deleteZoneDrawings()
+
+var table statusTable = table.new(position.top_right, 2, 13, bgcolor = color.new(color.black, 70), border_width = 1)
+if showStatus and barstate.islast
+    table.cell(statusTable, 0, 0, "Slot", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 0, "State", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 0, 1, "HTF 1 " + f_tfName(htf1Tf), text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 1, htf1Ok ? "On" : htf1Enable ? "Below chart" : "Off", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 0, 2, "HTF 2 " + f_tfName(htf2Tf), text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 2, htf2Ok ? "On" : htf2Enable ? "Below chart" : "Off", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 0, 3, "LTF 1 " + f_tfName(ltf1Tf), text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 3, ltf1Ok ? "On" : ltf1Enable ? "Below chart" : "Off", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 0, 4, "LTF 2 " + f_tfName(ltf2Tf), text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 4, ltf2Ok ? "On" : ltf2Enable ? "Below chart" : "Off", text_color = color.white, text_size = size.tiny)
+    string chainTxt = not useChain ? "Off" : f_chainAlive() ? (chainDir == DIR_BULL ? "Bull chain" : "Bear chain") : "Waiting HTF retest"
+    table.cell(statusTable, 0, 5, "Chain", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 5, chainTxt, text_color = color.white, text_size = size.tiny)
+    string execState = execOk ? "On" : execEnable and not na(execSec) and execSec < chartSec ? "Chart > Exec" : execEnable ? "Below chart" : "Off"
+    string execChainTxt = not execOk ? "Off" : f_execChainAlive() ? (execChainDir == DIR_BULL ? "Bull chain" : "Bear chain") : "Waiting LTF retest"
+    table.cell(statusTable, 0, 6, "Exec " + f_tfName(execTf), text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 6, execState, text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 0, 7, "Exec chain", text_color = color.white, text_size = size.tiny)
+    table.cell(statusTable, 1, 7, execChainTxt, text_color = color.white, text_size = size.tiny)
+    if useKaufmanEr
+        table.cell(statusTable, 0, 8, "ER HTF 1", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 8, f_erText(htf1Eng, htf1Ok, erApplyHtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 9, "ER HTF 2", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 9, f_erText(htf2Eng, htf2Ok, erApplyHtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 10, "ER LTF 1", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 10, f_erText(ltf1Eng, ltf1Ok, erApplyLtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 11, "ER LTF 2", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 11, f_erText(ltf2Eng, ltf2Ok, erApplyLtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 12, "ER Exec", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 12, f_erText(execEng, execOk, erApplyExec), text_color = color.white, text_size = size.tiny)
+    else
+        table.clear(statusTable, 0, 8, 1, 12)
+else
+    table.clear(statusTable, 0, 0, 1, 12)
