@@ -749,7 +749,6 @@ method detectFvgAndOb(Engine eng, int slot) =>
         float bodyLow2 = math.min(array.get(eng.o, n - 3), array.get(eng.c, n - 3))
         float bodyHigh0 = math.max(array.get(eng.o, n - 1), array.get(eng.c, n - 1))
         float bodyLow0 = math.min(array.get(eng.o, n - 1), array.get(eng.c, n - 1))
-        int t2 = array.get(eng.t, n - 3)
         int t0 = array.get(eng.t, n - 1)
         float bullGapTop = fvgBodyMode ? bodyLow0 : l0
         float bullGapBot = fvgBodyMode ? bodyHigh2 : h2
@@ -758,12 +757,12 @@ method detectFvgAndOb(Engine eng, int slot) =>
         bool bullFvg = bullGapTop > bullGapBot
         bool bearFvg = bearGapBot < bearGapTop
         if bullFvg
-            eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t2, t0, t0, n - 1)
+            eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t0, t0, t0, n - 1)
             int obIdx = eng.findOpposingOb(DIR_BULL, n - 3)
             if obIdx >= 0
                 eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
         if bearFvg
-            eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t2, t0, t0, n - 1)
+            eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t0, t0, t0, n - 1)
             int obIdx = eng.findOpposingOb(DIR_BEAR, n - 3)
             if obIdx >= 0
                 eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
@@ -1117,8 +1116,6 @@ method drawZone(Zone zone, int drawnCount) =>
             if not na(zone.eq)
                 line.delete(zone.eq)
                 zone.eq := na
-            color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
-            int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : f_isExecSlot(zone.slot) ? execBorderWidth : ltfBorderWidth
             if na(zone.retestLine)
                 zone.retestLine := line.new(zone.leftTime, linePrice, zone.retestTime, linePrice, xloc = xloc.bar_time,
                      color = zoneBorder, width = borderWidth)
