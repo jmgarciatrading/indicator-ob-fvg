@@ -340,12 +340,6 @@ f_kindName(int kind) =>
 f_retestPrice(int dir, float top, float bot) =>
     dir == DIR_BULL ? math.max(bot, math.min(low, top)) : math.min(top, math.max(high, bot))
 
-f_zoneCaption(Zone zone) =>
-    string caption = f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
-    if zone.structureOk
-        caption := caption + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
-    caption
-
 f_isHtfSlot(int slot) =>
     slot == SLOT_HTF1 or slot == SLOT_HTF2
 
@@ -354,6 +348,12 @@ f_isExecSlot(int slot) =>
 
 f_slotTfName(int slot) =>
     slot == SLOT_HTF1 ? f_tfName(htf1Tf) : slot == SLOT_HTF2 ? f_tfName(htf2Tf) : slot == SLOT_LTF1 ? f_tfName(ltf1Tf) : slot == SLOT_LTF2 ? f_tfName(ltf2Tf) : f_tfName(execTf)
+
+f_zoneCaption(Zone zone) =>
+    string caption = f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
+    if zone.structureOk
+        caption := caption + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
+    caption
 
 f_fillColor(int slot, int kind, int dir) =>
     bool htf = f_isHtfSlot(slot)
