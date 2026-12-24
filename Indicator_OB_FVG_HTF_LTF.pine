@@ -532,12 +532,12 @@ method erAllows(Engine eng, int slot) =>
     bool apply = useKaufmanEr and (f_isHtfSlot(slot) ? erApplyHtf : erApplyLtf)
     not apply or (not na(eng.lastEr) and eng.lastEr >= minEr)
 
-method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, int leftTime, int rightTime, int bornIdx) =>
+method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, int leftTime, int rightTime, int bornTime, int bornIdx) =>
     if top > bot and eng.erAllows(slot) and not eng.zoneExists(kind, dir, leftTime, top, bot)
         bool already = false
         if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
             already := true
-        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, rightTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na)
+        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na)
         eng.storeZone(zone)
     eng
 
@@ -561,15 +561,15 @@ method detectFvgAndOb(Engine eng, int slot) =>
         bool bullFvg = bullGapTop > bullGapBot
         bool bearFvg = bearGapBot < bearGapTop
         if bullFvg
-            eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t2, t0, n - 1)
-            int obIdx = eng.findOpposingOb(DIR_BULL, n - 4)
+            eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t2, t0, t0, n - 1)
+            int obIdx = eng.findOpposingOb(DIR_BULL, n - 3)
             if obIdx >= 0
-                eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), n - 1)
+                eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
         if bearFvg
-            eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t2, t0, n - 1)
-            int obIdx = eng.findOpposingOb(DIR_BEAR, n - 4)
+            eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t2, t0, t0, n - 1)
+            int obIdx = eng.findOpposingOb(DIR_BEAR, n - 3)
             if obIdx >= 0
-                eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), n - 1)
+                eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
         float c0 = array.get(eng.c, n - 1)
         float o0 = array.get(eng.o, n - 1)
         float hPrev = array.get(eng.h, n - 2)
@@ -579,11 +579,11 @@ method detectFvgAndOb(Engine eng, int slot) =>
         if bullDisp and not bullFvg
             int obIdx = eng.findOpposingOb(DIR_BULL, n - 2)
             if obIdx >= 0
-                eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), n - 1)
+                eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
         if bearDisp and not bearFvg
             int obIdx = eng.findOpposingOb(DIR_BEAR, n - 2)
             if obIdx >= 0
-                eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), n - 1)
+                eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
     eng
 
 method detectIfvg(Engine eng, int slot) =>
@@ -605,7 +605,7 @@ method detectIfvg(Engine eng, int slot) =>
                         zone.mitigated := true
                         zone.mitigatedTime := time_close
                     int newDir = invertBull ? DIR_BULL : DIR_BEAR
-                    eng.addZone(slot, KIND_IFVG, newDir, zone.top, zone.bot, zone.leftTime, bornTime, bornIdx)
+                    eng.addZone(slot, KIND_IFVG, newDir, zone.top, zone.bot, zone.leftTime, bornTime, bornTime, bornIdx)
     eng
 
 method mitigateOnBar(Engine eng) =>
@@ -795,19 +795,17 @@ method drawZone(Zone zone, int drawnCount) =>
         else if not na(zone.eq)
             line.delete(zone.eq)
             zone.eq := na
+        string zoneCaption = ""
         if showLabels
-            string txt = f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
+            zoneCaption := f_slotTfName(zone.slot) + " " + f_kindName(zone.kind)
             if zone.structureOk
-                txt := txt + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
-            if na(zone.lb)
-                zone.lb := label.new(zone.leftTime, zone.dir == DIR_BULL ? zone.bot : zone.top, txt,
-                     xloc = xloc.bar_time, style = zone.dir == DIR_BULL ? label.style_label_up : label.style_label_down,
-                     color = color.new(zoneBorder, 20), textcolor = color.white, size = size.tiny)
-            else
-                label.set_xy(zone.lb, zone.leftTime, zone.dir == DIR_BULL ? zone.bot : zone.top)
-                label.set_text(zone.lb, txt)
-                label.set_color(zone.lb, color.new(zoneBorder, 20))
-        else if not na(zone.lb)
+                zoneCaption := zoneCaption + (zone.structureKind == STRUCT_BOS ? " BOS" : " MSS")
+        box.set_text(zone.bx, zoneCaption)
+        box.set_text_color(zone.bx, color.white)
+        box.set_text_halign(zone.bx, text.align_right)
+        box.set_text_valign(zone.bx, text.align_center)
+        box.set_text_size(zone.bx, size.tiny)
+        if not na(zone.lb)
             label.delete(zone.lb)
             zone.lb := na
     zone

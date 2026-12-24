@@ -11,7 +11,7 @@ Hay dos HTF (por defecto `240` y `60`) y dos LTF (por defecto `15` y `5`). Cada 
 - `FVG mode` = `Wick-to-Wick` (por defecto): FVG alcista si `low[0] > high[2]`, zona `[high[2], low[0]]`. FVG bajista si `high[0] < low[2]`, zona `[high[0], low[2]]`.
 - `FVG mode` = `Body-to-Body`: `bodyHigh = max(open, close)` y `bodyLow = min(open, close)`. FVG alcista si `bodyLow[0] > bodyHigh[2]`, zona `[bodyHigh[2], bodyLow[0]]`. FVG bajista si `bodyHigh[0] < bodyLow[2]`, zona `[bodyHigh[0], bodyLow[2]]`.
 - Un IFVG invierte el FVG creado con el modo seleccionado y conserva esa misma zona.
-- Order Block: la última vela contraria dentro del lookback, delante de un FVG o de un desplazamiento (cierre más allá del extremo de la vela anterior).
+- Order Block: la última vela contraria dentro del lookback. Si hay FVG, la búsqueda empieza en la vela 1 del FVG, la anterior a la vela de desplazamiento. Si hay desplazamiento sin FVG, empieza en la vela anterior a esa vela de desplazamiento. El borde izquierdo de la caja es la vela del OB. El tiempo de confirmación, usado por el encadenamiento, es la vela que cierra el FVG o el desplazamiento.
 - IFVG: un FVG queda invertido cuando una vela posterior cierra a través de su lado lejano. El mismo rango se dibuja en la dirección nueva.
 - MSS: primer cierre a través de un swing confirmado, o un cierre en contra de la dirección de estructura previa.
 - BOS: un cierre posterior a través de un swing en la misma dirección de estructura.
@@ -44,4 +44,4 @@ La detección HTF y LTF usa solo velas ya cerradas. Las temporalidades superiore
 
 ## Visual
 
-Colores de relleno y borde, separados por HTF/LTF, tipo de array y dirección. Estilo de borde sólido, punteado o discontinuo, y ancho de borde independiente para HTF y LTF. El EQ se puede marcar en HTF y en LTF, con color, estilo y grosor propios.
+Colores de relleno y borde, separados por HTF/LTF, tipo de array y dirección. Estilo de borde sólido, punteado o discontinuo, y ancho de borde independiente para HTF y LTF. El EQ se puede marcar en HTF y en LTF, con color, estilo y grosor propios. Con `Show labels` activo, el nombre del array queda dentro de la caja, alineado a la derecha, y se mueve con el borde derecho cuando la caja se extiende.
