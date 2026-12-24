@@ -123,6 +123,18 @@ color ltfBullIfvgBorder = input.color(color.rgb(129, 199, 132), "LTF Bull IFVG b
 color ltfBearIfvgFill = input.color(color.new(color.rgb(186, 104, 200), 84), "LTF Bear IFVG fill", group = GRP_LTF_COL)
 color ltfBearIfvgBorder = input.color(color.rgb(186, 104, 200), "LTF Bear IFVG border", group = GRP_LTF_COL)
 
+string GRP_ER = "Kaufman ER"
+bool useKaufmanEr = input.bool(false, "Kaufman ER filter", group = GRP_ER,
+     tooltip = "Off leaves array creation unchanged. On keeps an array only when the closed confirmation candle of its timeframe has Kaufman ER at or above Min ER.")
+int erLength = input.int(10, "ER length", minval = 1, maxval = 50, group = GRP_ER,
+     tooltip = "Closed candles of that timeframe used in ER = abs(close - close[length]) / sum(abs(close - close[1]), length).")
+float minEr = input.float(0.30, "Min ER", minval = 0.0, maxval = 1.0, step = 0.05, group = GRP_ER,
+     tooltip = "Minimum Kaufman Efficiency Ratio on the confirmation candle. 0.30 keeps only directional delivery. 0.00 lets every candle pass.")
+bool erApplyHtf = input.bool(true, "Apply ER to HTF", group = GRP_ER,
+     tooltip = "Used only while Kaufman ER filter is on. Filters HTF 1 and HTF 2 with each timeframe's own closed candles.")
+bool erApplyLtf = input.bool(true, "Apply ER to LTF", group = GRP_ER,
+     tooltip = "Used only while Kaufman ER filter is on. Filters LTF 1 and LTF 2 with each timeframe's own closed candles.")
+
 string GRP_INFO = "Status"
 bool showStatus = input.bool(true, "Show timeframe status", group = GRP_INFO)
 
@@ -211,6 +223,7 @@ type Engine
     int lastStructDir
     int lastStructKind
     int closedCount
+    float lastEr
 
 type Retest
     int dir
@@ -333,6 +346,7 @@ method initEngine(Engine eng) =>
     eng.lastStructDir := 0
     eng.lastStructKind := 0
     eng.closedCount := 0
+    eng.lastEr := na
     eng
 
 method histSize(Engine eng) =>
@@ -492,8 +506,31 @@ method findOpposingOb(Engine eng, int dir, int fromIdx) =>
                 found := idx
     found
 
+method kaufmanEr(Engine eng) =>
+    float er = na
+    int n = eng.histSize()
+    if n >= erLength + 1
+        float newest = array.get(eng.c, n - 1)
+        float past = array.get(eng.c, n - 1 - erLength)
+        float numerator = math.abs(newest - past)
+        float denominator = 0.0
+        for i = 0 to erLength - 1
+            float currentClose = array.get(eng.c, n - 1 - i)
+            float previousClose = array.get(eng.c, n - 2 - i)
+            denominator += math.abs(currentClose - previousClose)
+        er := denominator == 0.0 ? 0.0 : numerator / denominator
+    er
+
+method updateEr(Engine eng) =>
+    eng.lastEr := eng.kaufmanEr()
+    eng
+
+method erAllows(Engine eng, int slot) =>
+    bool apply = useKaufmanEr and (f_isHtfSlot(slot) ? erApplyHtf : erApplyLtf)
+    not apply or (not na(eng.lastEr) and eng.lastEr >= minEr)
+
 method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, int leftTime, int rightTime, int bornIdx) =>
-    if top > bot and not eng.zoneExists(kind, dir, leftTime, top, bot)
+    if top > bot and eng.erAllows(slot) and not eng.zoneExists(kind, dir, leftTime, top, bot)
         bool already = false
         if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
             already := true
@@ -599,6 +636,7 @@ method onClosedBar(Engine eng, int slot, float o, float h, float l, float c, int
         eng.lastTime := t
         eng.closedCount += 1
         eng.trimHistory()
+        eng.updateEr()
         eng.confirmPivots()
         eng.detectStructure()
         eng.detectFvgAndOb(slot)
@@ -662,6 +700,16 @@ f_ltfChained(Zone zone) =>
                         ok := true
                         break
     ok
+
+f_erText(Engine eng, bool slotOk, bool apply) =>
+    string txt = "n/a"
+    if slotOk and not na(eng.lastEr)
+        txt := str.tostring(eng.lastEr, "#.##")
+        if apply
+            txt := txt + (eng.lastEr >= minEr ? " pass" : " fail")
+        else
+            txt := txt + " off"
+    txt
 
 f_zoneVisible(Zone zone) =>
     bool kindOn = f_kindEnabled(zone.slot, zone.kind)
@@ -898,7 +946,7 @@ else if array.size(ltf2Eng.zones) > 0
         Zone zone = array.get(ltf2Eng.zones, i)
         zone.deleteZoneDrawings()
 
-var table statusTable = table.new(position.top_right, 2, 6, bgcolor = color.new(color.black, 70), border_width = 1)
+var table statusTable = table.new(position.top_right, 2, 10, bgcolor = color.new(color.black, 70), border_width = 1)
 if showStatus and barstate.islast
     table.cell(statusTable, 0, 0, "Slot", text_color = color.white, text_size = size.tiny)
     table.cell(statusTable, 1, 0, "State", text_color = color.white, text_size = size.tiny)
@@ -913,5 +961,16 @@ if showStatus and barstate.islast
     string chainTxt = not useChain ? "Off" : f_chainAlive() ? (chainDir == DIR_BULL ? "Bull chain" : "Bear chain") : "Waiting HTF retest"
     table.cell(statusTable, 0, 5, "Chain", text_color = color.white, text_size = size.tiny)
     table.cell(statusTable, 1, 5, chainTxt, text_color = color.white, text_size = size.tiny)
-else if not showStatus
-    table.clear(statusTable, 0, 0, 1, 5)
+    if useKaufmanEr
+        table.cell(statusTable, 0, 6, "ER HTF 1", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 6, f_erText(htf1Eng, htf1Ok, erApplyHtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 7, "ER HTF 2", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 7, f_erText(htf2Eng, htf2Ok, erApplyHtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 8, "ER LTF 1", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 8, f_erText(ltf1Eng, ltf1Ok, erApplyLtf), text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 0, 9, "ER LTF 2", text_color = color.white, text_size = size.tiny)
+        table.cell(statusTable, 1, 9, f_erText(ltf2Eng, ltf2Ok, erApplyLtf), text_color = color.white, text_size = size.tiny)
+    else
+        table.clear(statusTable, 0, 6, 1, 9)
+else
+    table.clear(statusTable, 0, 0, 1, 9)

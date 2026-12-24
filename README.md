@@ -17,6 +17,14 @@ Hay dos HTF (por defecto `240` y `60`) y dos LTF (por defecto `15` y `5`). Cada 
 
 Los pivots usan `Swing Length` y solo quedan disponibles cuando ya cerraron las velas de la derecha en esa temporalidad. Con el filtro de estructura activo, un array se muestra cuando un MSS o BOS de la misma dirección ocurre en esa temporalidad dentro de `MSS / BOS association bars`.
 
+## Kaufman ER
+
+`Kaufman ER filter` viene apagado. Encendido, un array solo se crea si la vela cerrada de confirmación de su temporalidad tiene `ER >= Min ER`.
+
+`ER = abs(close - close[length]) / sum(abs(close - close[1]), length)` sobre las velas cerradas de esa temporalidad. El resultado queda entre `0.0` y `1.0`. Si el denominador es `0`, ER vale `0.0`. `ER length` por defecto es `10` y `Min ER` por defecto es `0.30`.
+
+`Apply ER to HTF` y `Apply ER to LTF` vienen encendidos, así se puede filtrar solo HTF, solo LTF o ambos. Con `Show timeframe status` y el filtro activos, la tabla muestra el ER actual de cada slot y si pasa el umbral.
+
 ## Encadenamiento HTF → LTF
 
 `Only LTF arrays after an HTF retest` deja visibles solo los arrays LTF producidos después de un retest de un array HTF activo de la misma dirección.
