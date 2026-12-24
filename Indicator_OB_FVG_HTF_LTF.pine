@@ -275,37 +275,37 @@ f_slotTfName(int slot) =>
 
 f_fillColor(int slot, int kind, int dir) =>
     bool htf = f_isHtfSlot(slot)
-    color fill = color.gray
+    color zoneFill = color.gray
     if htf and kind == KIND_OB
-        fill := dir == DIR_BULL ? htfBullObFill : htfBearObFill
+        zoneFill := dir == DIR_BULL ? htfBullObFill : htfBearObFill
     else if htf and kind == KIND_FVG
-        fill := dir == DIR_BULL ? htfBullFvgFill : htfBearFvgFill
+        zoneFill := dir == DIR_BULL ? htfBullFvgFill : htfBearFvgFill
     else if htf
-        fill := dir == DIR_BULL ? htfBullIfvgFill : htfBearIfvgFill
+        zoneFill := dir == DIR_BULL ? htfBullIfvgFill : htfBearIfvgFill
     else if kind == KIND_OB
-        fill := dir == DIR_BULL ? ltfBullObFill : ltfBearObFill
+        zoneFill := dir == DIR_BULL ? ltfBullObFill : ltfBearObFill
     else if kind == KIND_FVG
-        fill := dir == DIR_BULL ? ltfBullFvgFill : ltfBearFvgFill
+        zoneFill := dir == DIR_BULL ? ltfBullFvgFill : ltfBearFvgFill
     else
-        fill := dir == DIR_BULL ? ltfBullIfvgFill : ltfBearIfvgFill
-    fill
+        zoneFill := dir == DIR_BULL ? ltfBullIfvgFill : ltfBearIfvgFill
+    zoneFill
 
 f_borderColor(int slot, int kind, int dir) =>
     bool htf = f_isHtfSlot(slot)
-    color border = color.gray
+    color zoneBorder = color.gray
     if htf and kind == KIND_OB
-        border := dir == DIR_BULL ? htfBullObBorder : htfBearObBorder
+        zoneBorder := dir == DIR_BULL ? htfBullObBorder : htfBearObBorder
     else if htf and kind == KIND_FVG
-        border := dir == DIR_BULL ? htfBullFvgBorder : htfBearFvgBorder
+        zoneBorder := dir == DIR_BULL ? htfBullFvgBorder : htfBearFvgBorder
     else if htf
-        border := dir == DIR_BULL ? htfBullIfvgBorder : htfBearIfvgBorder
+        zoneBorder := dir == DIR_BULL ? htfBullIfvgBorder : htfBearIfvgBorder
     else if kind == KIND_OB
-        border := dir == DIR_BULL ? ltfBullObBorder : ltfBearObBorder
+        zoneBorder := dir == DIR_BULL ? ltfBullObBorder : ltfBearObBorder
     else if kind == KIND_FVG
-        border := dir == DIR_BULL ? ltfBullFvgBorder : ltfBearFvgBorder
+        zoneBorder := dir == DIR_BULL ? ltfBullFvgBorder : ltfBearFvgBorder
     else
-        border := dir == DIR_BULL ? ltfBullIfvgBorder : ltfBearIfvgBorder
-    border
+        zoneBorder := dir == DIR_BULL ? ltfBullIfvgBorder : ltfBearIfvgBorder
+    zoneBorder
 
 f_kindEnabled(int slot, int kind) =>
     bool htf = f_isHtfSlot(slot)
@@ -618,8 +618,8 @@ method mitigateOnChart(Engine eng) =>
         for i = 0 to zc - 1
             Zone zone = array.get(eng.zones, i)
             if not zone.mitigated and bar_index > zone.bornChartBar
-                float range = zone.top - zone.bot
-                float threshold = zone.dir == DIR_BULL ? zone.top - range * depth : zone.bot + range * depth
+                float zoneSpan = zone.top - zone.bot
+                float threshold = zone.dir == DIR_BULL ? zone.top - zoneSpan * depth : zone.bot + zoneSpan * depth
                 bool hit = zone.dir == DIR_BULL ? low <= threshold : high >= threshold
                 if hit
                     zone.mitigated := true
@@ -736,10 +736,10 @@ method drawZone(Zone zone, int drawnCount) =>
     if not visible
         zone.deleteZoneDrawings()
     else
-        color fill = f_fillColor(zone.slot, zone.kind, zone.dir)
-        color border = f_borderColor(zone.slot, zone.kind, zone.dir)
-        int width = f_isHtfSlot(zone.slot) ? htfBorderWidth : ltfBorderWidth
-        string style = f_borderStyle(borderStyleName)
+        color zoneFill = f_fillColor(zone.slot, zone.kind, zone.dir)
+        color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
+        int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : ltfBorderWidth
+        string boxBorderStyle = f_borderStyle(borderStyleName)
         int extendBars = f_isHtfSlot(zone.slot) ? htfExtendBars : ltfExtendBars
         int rightEdge = zone.rightTime
         if extendUntilMitigated
@@ -758,15 +758,15 @@ method drawZone(Zone zone, int drawnCount) =>
                 rightEdge := zone.fixedEndTime
         if na(zone.bx)
             zone.bx := box.new(zone.leftTime, zone.top, rightEdge, zone.bot, xloc = xloc.bar_time,
-                 border_color = border, border_width = width, border_style = style,
-                 bgcolor = fill, extend = extend.none)
+                 border_color = zoneBorder, border_width = borderWidth, border_style = boxBorderStyle,
+                 bgcolor = zoneFill, extend = extend.none)
         else
             box.set_lefttop(zone.bx, zone.leftTime, zone.top)
             box.set_rightbottom(zone.bx, rightEdge, zone.bot)
-            box.set_bgcolor(zone.bx, fill)
-            box.set_border_color(zone.bx, border)
-            box.set_border_width(zone.bx, width)
-            box.set_border_style(zone.bx, style)
+            box.set_bgcolor(zone.bx, zoneFill)
+            box.set_border_color(zone.bx, zoneBorder)
+            box.set_border_width(zone.bx, borderWidth)
+            box.set_border_style(zone.bx, boxBorderStyle)
         bool eqOn = f_isHtfSlot(zone.slot) ? showEqHtf : showEqLtf
         float mid = (zone.top + zone.bot) * 0.5
         color eqCol = f_isHtfSlot(zone.slot) ? eqHtfColor : eqLtfColor
@@ -791,11 +791,11 @@ method drawZone(Zone zone, int drawnCount) =>
             if na(zone.lb)
                 zone.lb := label.new(zone.leftTime, zone.dir == DIR_BULL ? zone.bot : zone.top, txt,
                      xloc = xloc.bar_time, style = zone.dir == DIR_BULL ? label.style_label_up : label.style_label_down,
-                     color = color.new(border, 20), textcolor = color.white, size = size.tiny)
+                     color = color.new(zoneBorder, 20), textcolor = color.white, size = size.tiny)
             else
                 label.set_xy(zone.lb, zone.leftTime, zone.dir == DIR_BULL ? zone.bot : zone.top)
                 label.set_text(zone.lb, txt)
-                label.set_color(zone.lb, color.new(border, 20))
+                label.set_color(zone.lb, color.new(zoneBorder, 20))
         else if not na(zone.lb)
             label.delete(zone.lb)
             zone.lb := na
