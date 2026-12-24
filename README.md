@@ -18,6 +18,18 @@ Hay dos HTF (por defecto `240` y `60`), dos LTF (por defecto `15` y `5`) y una c
 
 Los pivots usan `Swing Length` y solo quedan disponibles cuando ya cerraron las velas de la derecha en esa temporalidad. Con el filtro de estructura activo, un array se muestra cuando un MSS o BOS de la misma dirección ocurre en esa temporalidad dentro de `MSS / BOS association bars`.
 
+## Premium / Discount del leg
+
+`Only show arrays in leg Premium/Discount` viene apagado. Cada temporalidad arma el dealing range con su propia estructura: el leg de 1H sale de los MSS/BOS de 1H, el de 5M de los de 5M, y el de 1M de los de 1M.
+
+Un MSS o BOS alcista abre un leg alcista. `legLow` es el mínimo más bajo entre el swing high roto y la vela del break, o el swing low previo si ese mínimo queda más abajo. `legHigh` empieza en el high de la vela del break y se extiende con `math.max(legHigh, high)` en cada vela cerrada de esa temporalidad, hasta el siguiente MSS o BOS.
+
+Un MSS o BOS bajista abre un leg bajista. `legHigh` es el máximo más alto entre el swing low roto y la vela del break, o el swing high previo si ese máximo queda más arriba. `legLow` empieza en el low de la vela del break y se extiende con `math.min(legLow, low)` hasta el siguiente quiebre.
+
+`legEq = (legHigh + legLow) * 0.5`. Los arrays del mismo sentido nacidos en las `MSS / BOS association bars` previas al break, incluido el OB o FVG que originó ese impulso, quedan asociados al `legId` y al `legEq` de ese leg nuevo. Mientras el leg sigue abierto, ese EQ se actualiza. Cuando abre el leg siguiente, el EQ de los arrays del leg anterior queda congelado.
+
+Con el filtro activo, un array alcista se muestra solo en discount, en el EQ o por debajo. Uno bajista se muestra solo en premium, en el EQ o por encima. Si el array queda entero del lado no permitido, se oculta. Si cruza el EQ y `Trim straddling arrays from leg EQ` está activo, se dibuja solo el tramo permitido y el EQ del array pasa al 50% de ese tramo. `top` y `bot` internos no cambian. El filtro se puede aplicar por separado a HTF, LTF y Exec.
+
 ## Kaufman ER
 
 `Kaufman ER filter` viene apagado. Encendido, un array solo se crea si la vela cerrada de confirmación de su temporalidad tiene `ER >= Min ER`.
@@ -55,5 +67,7 @@ La detección HTF, LTF y Exec usa solo velas ya cerradas. Las temporalidades sup
 Colores de relleno y borde, separados por HTF/LTF, tipo de array y dirección. Estilo de borde sólido, punteado o discontinuo, y ancho de borde independiente para HTF y LTF. El EQ se puede marcar en HTF y en LTF, con color, estilo y grosor propios. Con `Show labels` activo, el nombre del array queda dentro de la caja, alineado a la derecha, y se mueve con el borde derecho cuando la caja se extiende. `Label text color` cambia el color de ese texto. El valor por defecto es `#131722`, para que se lea en un gráfico claro.
 
 `HTF max visible arrays` y `LTF max visible arrays` limitan cuántos arrays quedan dibujados en cada slot, después de los filtros de tipo, MSS/BOS, mitigación y encadenamiento. El valor por defecto es 10 y `1` deja solo el más reciente. Los arrays que quedan fuera del cupo pierden la caja y el EQ, pero siguen guardados para detectar IFVG y retests HTF.
+
+Si un array Exec dibujado coincide con un array LTF —mismo tipo, dirección, inicio, máximo y mínimo, lo que pasa cuando Exec y ese LTF usan la misma temporalidad— se dibuja solo el array Exec. El array LTF sigue guardado para los retests y el encadenamiento LTF → Exec, y no ocupa cupo de `LTF max visible arrays`.
 
 En gráficos con mucho historial, la detección, la mitigación y los retests se calculan en cada vela. Las cajas, el EQ, las etiquetas y la línea del array retesteado se dibujan en la última vela, con el mismo resultado visible.

@@ -78,6 +78,15 @@ bool execChainNeedActiveLtf = input.bool(true, "Chain ends if the LTF array is i
 bool collapseRetestedArray = input.bool(true, "Collapse retested array to line", group = GRP_CHAIN,
      tooltip = "On the first confirmed chart bar that retests an active HTF or LTF array, that box becomes a horizontal line at the retest price. The line stays at that first retest. This does not wait for a child array, and it does not depend on HTF to LTF chaining or Exec. Internal zone prices stay unchanged.")
 
+string GRP_PD = "Premium / Discount (Leg)"
+bool useLegPdFilter = input.bool(false, "Only show arrays in leg Premium/Discount", group = GRP_PD,
+     tooltip = "Off draws every array that passes the other filters. On, a bullish array is shown only in the discount half of its leg, and a bearish array only in the premium half. The leg comes from that timeframe's own swings and structure.")
+bool pdApplyHtf = input.bool(true, "Apply P/D filter to HTF", group = GRP_PD)
+bool pdApplyLtf = input.bool(true, "Apply P/D filter to LTF", group = GRP_PD)
+bool pdApplyExec = input.bool(true, "Apply P/D filter to Exec", group = GRP_PD)
+bool pdTrimAtEq = input.bool(true, "Trim straddling arrays from leg EQ", group = GRP_PD,
+     tooltip = "When an array crosses the leg equilibrium, draw only the discount part of a bullish array or the premium part of a bearish array. Off draws the full array if any part of it is on the allowed side.")
+
 string GRP_STRUCT = "Structure"
 int swingLength = input.int(3, "Swing Length", minval = 1, maxval = 20, group = GRP_STRUCT,
      tooltip = "Pivots on each enabled timeframe become usable only after this many right-side candles of that timeframe have closed.")
@@ -264,6 +273,8 @@ type Zone
     line retestLine = na
     label retestLabel = na
     bool chained = false
+    int legId = 0
+    float legEq = na
 
 type Engine
     array<float> o
@@ -285,6 +296,13 @@ type Engine
     int lastStructKind
     int closedCount
     float lastEr
+    float legLow
+    float legHigh
+    float legEq
+    int legId
+    int legDir
+    int legOriginIdx
+    int legBreakIdx
 
 type Retest
     int dir
@@ -448,6 +466,13 @@ method initEngine(Engine eng) =>
     eng.lastStructKind := 0
     eng.closedCount := 0
     eng.lastEr := na
+    eng.legLow := na
+    eng.legHigh := na
+    eng.legEq := na
+    eng.legId := 0
+    eng.legDir := 0
+    eng.legOriginIdx := na
+    eng.legBreakIdx := na
     eng
 
 method histSize(Engine eng) =>
@@ -506,6 +531,14 @@ method trimHistory(Engine eng) =>
             eng.lastStructIdx -= drop
             if eng.lastStructIdx < 0
                 eng.lastStructIdx := na
+        if not na(eng.legBreakIdx)
+            eng.legBreakIdx -= drop
+            if eng.legBreakIdx < 0
+                eng.legBreakIdx := na
+        if not na(eng.legOriginIdx)
+            eng.legOriginIdx -= drop
+            if eng.legOriginIdx < 0
+                eng.legOriginIdx := na
         int zc = array.size(eng.zones)
         if zc > 0
             for zi = 0 to zc - 1
@@ -698,8 +731,10 @@ method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, in
         bool already = false
         if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
             already := true
-        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na, false)
+        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na, false, 0, na)
         zone.chained := f_isHtfSlot(slot) ? true : f_isExecSlot(slot) ? f_execChained(zone) : f_ltfChained(zone)
+        zone.legId := eng.legId
+        zone.legEq := eng.legEq
         eng.storeZone(zone)
     eng
 
@@ -799,6 +834,74 @@ method mitigateOnChart(Engine eng) =>
                     zone.mitigatedTime := time_close
     eng
 
+method refreshLegEq(Engine eng) =>
+    int zc = array.size(eng.zones)
+    if zc > 0 and not na(eng.legEq)
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            if zone.legId == eng.legId
+                zone.legEq := eng.legEq
+    eng
+
+method bindImpulseZones(Engine eng, int breakIdx) =>
+    int zc = array.size(eng.zones)
+    if zc > 0 and not na(eng.legEq)
+        for i = 0 to zc - 1
+            Zone zone = array.get(eng.zones, i)
+            bool inImpulse = zone.dir == eng.legDir and zone.bornIdx <= breakIdx and breakIdx - zone.bornIdx <= structureWindow
+            if inImpulse
+                zone.legId := eng.legId
+                zone.legEq := eng.legEq
+    eng
+
+method updateLeg(Engine eng, float barHigh, float barLow) =>
+    bool started = false
+    int n = eng.histSize()
+    int breakIdx = n - 1
+    bool newBreak = not na(eng.lastStructIdx) and eng.lastStructIdx == breakIdx and (na(eng.legBreakIdx) or eng.legBreakIdx != eng.lastStructIdx)
+    if newBreak and eng.lastStructDir == DIR_BULL
+        started := true
+        eng.legDir := DIR_BULL
+        eng.legBreakIdx := breakIdx
+        eng.legId += 1
+        int fromIdx = eng.brokenHighIdx
+        if na(fromIdx) or fromIdx < 0 or fromIdx > breakIdx
+            fromIdx := math.max(0, breakIdx - structureWindow)
+        eng.legOriginIdx := fromIdx
+        float lo = array.get(eng.l, fromIdx)
+        for i = fromIdx to breakIdx
+            lo := math.min(lo, array.get(eng.l, i))
+        if not na(eng.swingLow)
+            lo := math.min(lo, eng.swingLow)
+        eng.legLow := lo
+        eng.legHigh := barHigh
+    else if newBreak and eng.lastStructDir == DIR_BEAR
+        started := true
+        eng.legDir := DIR_BEAR
+        eng.legBreakIdx := breakIdx
+        eng.legId += 1
+        int fromIdx = eng.brokenLowIdx
+        if na(fromIdx) or fromIdx < 0 or fromIdx > breakIdx
+            fromIdx := math.max(0, breakIdx - structureWindow)
+        eng.legOriginIdx := fromIdx
+        float hi = array.get(eng.h, fromIdx)
+        for i = fromIdx to breakIdx
+            hi := math.max(hi, array.get(eng.h, i))
+        if not na(eng.swingHigh)
+            hi := math.max(hi, eng.swingHigh)
+        eng.legHigh := hi
+        eng.legLow := barLow
+    if not started and eng.legDir == DIR_BULL and not na(eng.legHigh)
+        eng.legHigh := math.max(eng.legHigh, barHigh)
+    if not started and eng.legDir == DIR_BEAR and not na(eng.legLow)
+        eng.legLow := math.min(eng.legLow, barLow)
+    if not na(eng.legHigh) and not na(eng.legLow) and eng.legHigh > eng.legLow
+        eng.legEq := (eng.legHigh + eng.legLow) * 0.5
+        if started
+            eng.bindImpulseZones(breakIdx)
+        eng.refreshLegEq()
+    eng
+
 method onClosedBar(Engine eng, int slot, float o, float h, float l, float c, int t) =>
     if not na(t) and not na(c) and (na(eng.lastTime) or t != eng.lastTime)
         array.push(eng.o, o)
@@ -812,6 +915,7 @@ method onClosedBar(Engine eng, int slot, float o, float h, float l, float c, int
         eng.updateEr()
         eng.confirmPivots()
         eng.detectStructure()
+        eng.updateLeg(h, l)
         eng.detectFvgAndOb(slot)
         eng.detectIfvg(slot)
         eng.mitigateOnBar()
@@ -911,6 +1015,27 @@ method invalidateLtfRetests(Engine eng, int slot) =>
 f_maxVisible(int slot) =>
     f_isHtfSlot(slot) ? htfMaxVisible : f_isExecSlot(slot) ? execMaxVisible : ltfMaxVisible
 
+f_pdApplies(int slot) =>
+    useLegPdFilter and (f_isHtfSlot(slot) ? pdApplyHtf : f_isExecSlot(slot) ? pdApplyExec : pdApplyLtf)
+
+f_pdHidden(Zone zone) =>
+    bool hidden = false
+    if f_pdApplies(zone.slot) and not na(zone.legEq)
+        hidden := zone.dir == DIR_BULL ? zone.bot >= zone.legEq : zone.top <= zone.legEq
+    hidden
+
+f_pdDrawTop(Zone zone) =>
+    float drawTop = zone.top
+    if f_pdApplies(zone.slot) and pdTrimAtEq and not na(zone.legEq) and zone.dir == DIR_BULL and zone.bot < zone.legEq and zone.top > zone.legEq
+        drawTop := zone.legEq
+    drawTop
+
+f_pdDrawBot(Zone zone) =>
+    float drawBot = zone.bot
+    if f_pdApplies(zone.slot) and pdTrimAtEq and not na(zone.legEq) and zone.dir == DIR_BEAR and zone.top > zone.legEq and zone.bot < zone.legEq
+        drawBot := zone.legEq
+    drawBot
+
 f_zoneVisible(Zone zone) =>
     bool kindOn = f_kindEnabled(zone.slot, zone.kind)
     bool structOn = not f_requireStruct(zone.slot) or zone.structureOk
@@ -918,7 +1043,8 @@ f_zoneVisible(Zone zone) =>
     bool invertOk = zone.kind != KIND_FVG or not zone.inverted or f_kindEnabled(zone.slot, KIND_FVG)
     bool chainOk = f_isHtfSlot(zone.slot) or zone.chained
     bool fvgKeep = zone.kind != KIND_FVG or not zone.inverted
-    kindOn and structOn and mitOk and chainOk and fvgKeep and invertOk
+    bool pdOk = not f_pdHidden(zone)
+    kindOn and structOn and mitOk and chainOk and fvgKeep and invertOk and pdOk
 
 method updateFixedEnd(Engine eng, int extendBars) =>
     if not extendUntilMitigated
@@ -978,7 +1104,12 @@ method drawZone(Zone zone, int drawnCount) =>
                     int offset = barsPassed - extendBars
                     zone.fixedEndTime := time_close[offset]
                 rightEdge := zone.fixedEndTime
-        bool drawAsLine = collapseRetestedArray and zone.collapsedToLine and not na(zone.retestPrice) and not na(zone.retestTime)
+        float drawTop = f_pdDrawTop(zone)
+        float drawBot = f_pdDrawBot(zone)
+        float linePrice = zone.retestPrice
+        if not na(linePrice)
+            linePrice := math.max(drawBot, math.min(linePrice, drawTop))
+        bool drawAsLine = collapseRetestedArray and zone.collapsedToLine and not na(linePrice) and not na(zone.retestTime)
         if drawAsLine
             if not na(zone.bx)
                 box.delete(zone.bx)
@@ -989,20 +1120,20 @@ method drawZone(Zone zone, int drawnCount) =>
             color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
             int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : f_isExecSlot(zone.slot) ? execBorderWidth : ltfBorderWidth
             if na(zone.retestLine)
-                zone.retestLine := line.new(zone.leftTime, zone.retestPrice, zone.retestTime, zone.retestPrice, xloc = xloc.bar_time,
+                zone.retestLine := line.new(zone.leftTime, linePrice, zone.retestTime, linePrice, xloc = xloc.bar_time,
                      color = zoneBorder, width = borderWidth)
             else
-                line.set_xy1(zone.retestLine, zone.leftTime, zone.retestPrice)
-                line.set_xy2(zone.retestLine, zone.retestTime, zone.retestPrice)
+                line.set_xy1(zone.retestLine, zone.leftTime, linePrice)
+                line.set_xy2(zone.retestLine, zone.retestTime, linePrice)
                 line.set_color(zone.retestLine, zoneBorder)
                 line.set_width(zone.retestLine, borderWidth)
             if showLabels
                 string caption = f_zoneCaption(zone)
                 if na(zone.retestLabel)
-                    zone.retestLabel := label.new(zone.retestTime, zone.retestPrice, caption, xloc = xloc.bar_time,
+                    zone.retestLabel := label.new(zone.retestTime, linePrice, caption, xloc = xloc.bar_time,
                          style = label.style_none, color = color.new(color.white, 100), textcolor = labelTextColor, size = size.tiny)
                 else
-                    label.set_xy(zone.retestLabel, zone.retestTime, zone.retestPrice)
+                    label.set_xy(zone.retestLabel, zone.retestTime, linePrice)
                     label.set_text(zone.retestLabel, caption)
                     label.set_textcolor(zone.retestLabel, labelTextColor)
                     label.set_style(zone.retestLabel, label.style_none)
@@ -1019,18 +1150,18 @@ method drawZone(Zone zone, int drawnCount) =>
                 zone.retestLabel := na
         if not drawAsLine
             if na(zone.bx)
-                zone.bx := box.new(zone.leftTime, zone.top, rightEdge, zone.bot, xloc = xloc.bar_time,
+                zone.bx := box.new(zone.leftTime, drawTop, rightEdge, drawBot, xloc = xloc.bar_time,
                      border_color = zoneBorder, border_width = borderWidth, border_style = boxBorderStyle,
                      bgcolor = zoneFill, extend = extend.none, text_color = labelTextColor)
             else
-                box.set_lefttop(zone.bx, zone.leftTime, zone.top)
-                box.set_rightbottom(zone.bx, rightEdge, zone.bot)
+                box.set_lefttop(zone.bx, zone.leftTime, drawTop)
+                box.set_rightbottom(zone.bx, rightEdge, drawBot)
                 box.set_bgcolor(zone.bx, zoneFill)
                 box.set_border_color(zone.bx, zoneBorder)
                 box.set_border_width(zone.bx, borderWidth)
                 box.set_border_style(zone.bx, boxBorderStyle)
             bool eqOn = f_isHtfSlot(zone.slot) ? showEqHtf : f_isExecSlot(zone.slot) ? showEqExec : showEqLtf
-            float mid = (zone.top + zone.bot) * 0.5
+            float mid = (drawTop + drawBot) * 0.5
             color eqCol = f_isHtfSlot(zone.slot) ? eqHtfColor : f_isExecSlot(zone.slot) ? eqExecColor : eqLtfColor
             string eqStyle = f_borderStyle(eqStyleName)
             if eqOn
@@ -1057,6 +1188,20 @@ method drawZone(Zone zone, int drawnCount) =>
             zone.lb := na
     zone
 
+f_execDrawnMatch(Zone zone) =>
+    bool hit = false
+    if execOk
+        int zc = array.size(execEng.zones)
+        int drawn = 0
+        if zc > 0
+            for i = zc - 1 to 0
+                Zone ex = array.get(execEng.zones, i)
+                if f_zoneVisible(ex) and drawn < execMaxVisible
+                    drawn += 1
+                    if ex.kind == zone.kind and ex.dir == zone.dir and ex.leftTime == zone.leftTime and ex.top == zone.top and ex.bot == zone.bot
+                        hit := true
+    hit
+
 method renderEngine(Engine eng) =>
     int zc = array.size(eng.zones)
     int drawn = 0
@@ -1065,7 +1210,9 @@ method renderEngine(Engine eng) =>
             Zone zone = array.get(eng.zones, i)
             // Count only arrays that already passed the display filters, newest first.
             // Hidden arrays stay in memory so IFVG inversion and HTF retests still see them.
-            if f_zoneVisible(zone) and drawn < f_maxVisible(zone.slot)
+            // An LTF array that matches a drawn Exec array stays stored, but it is not drawn and does not use an LTF slot.
+            bool coveredByExec = not f_isHtfSlot(zone.slot) and not f_isExecSlot(zone.slot) and f_execDrawnMatch(zone)
+            if f_zoneVisible(zone) and not coveredByExec and drawn < f_maxVisible(zone.slot)
                 zone.drawZone(drawn)
                 drawn += 1
             else
@@ -1254,6 +1401,13 @@ if barstate.islast
         for i = 0 to zc2 - 1
             Zone zone = array.get(htf2Eng.zones, i)
             zone.deleteZoneDrawings()
+    if execOk
+        execEng.renderEngine()
+    else if array.size(execEng.zones) > 0
+        int zc5 = array.size(execEng.zones)
+        for i = 0 to zc5 - 1
+            Zone zone = array.get(execEng.zones, i)
+            zone.deleteZoneDrawings()
     if ltf1Ok
         ltf1Eng.renderEngine()
     else if array.size(ltf1Eng.zones) > 0
@@ -1267,13 +1421,6 @@ if barstate.islast
         int zc4 = array.size(ltf2Eng.zones)
         for i = 0 to zc4 - 1
             Zone zone = array.get(ltf2Eng.zones, i)
-            zone.deleteZoneDrawings()
-    if execOk
-        execEng.renderEngine()
-    else if array.size(execEng.zones) > 0
-        int zc5 = array.size(execEng.zones)
-        for i = 0 to zc5 - 1
-            Zone zone = array.get(execEng.zones, i)
             zone.deleteZoneDrawings()
 
 var table statusTable = table.new(position.top_right, 2, 13, bgcolor = color.new(color.black, 70), border_width = 1)
