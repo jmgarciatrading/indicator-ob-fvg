@@ -20,8 +20,8 @@ const int SLOT_LTF1 = 2
 const int SLOT_LTF2 = 3
 const int SLOT_EXEC = 4
 const int HIST_CAP = 80
-const int ZONE_CAP = 80
-const int RETEST_CAP = 80
+const int ZONE_CAP = 60
+const int RETEST_CAP = 60
 
 // ───────────────────────────────────────────────
 // Inputs
@@ -263,6 +263,7 @@ type Zone
     int retestTime = na
     line retestLine = na
     label retestLabel = na
+    bool chained = false
 
 type Engine
     array<float> o
@@ -635,12 +636,70 @@ method erAllows(Engine eng, int slot) =>
     bool apply = useKaufmanEr and (f_isHtfSlot(slot) ? erApplyHtf : f_isExecSlot(slot) ? erApplyExec : erApplyLtf)
     not apply or (not na(eng.lastEr) and eng.lastEr >= minEr)
 
+f_chainAlive() =>
+    bool alive = false
+    if useChain and chainDir != 0 and not na(chainStartBar)
+        bool windowOk = chainWindowBars == 0 or bar_index - chainStartBar <= chainWindowBars
+        bool htfStill = true
+        if chainNeedActiveHtf and not na(chainTop) and not na(chainBot)
+            htfStill := chainDir == DIR_BULL ? close >= chainBot : close <= chainTop
+        alive := windowOk and htfStill
+    alive
+
+f_ltfChained(Zone zone) =>
+    bool ok = true
+    if useChain
+        ok := false
+        if f_chainAlive() and zone.dir == chainDir and not na(chainStartTime) and zone.bornTime >= chainStartTime
+            ok := true
+        if not ok
+            int rc = array.size(retests)
+            if rc > 0
+                for i = rc - 1 to 0
+                    Retest ev = array.get(retests, i)
+                    bool sameDir = ev.dir == zone.dir
+                    bool after = zone.bornTime >= ev.eventTime
+                    bool inWindow = chainWindowBars == 0 or zone.bornChartBar - ev.chartBar <= chainWindowBars
+                    if sameDir and after and inWindow
+                        ok := true
+                        break
+    ok
+
+f_execChainAlive() =>
+    bool alive = false
+    if execChainDir != 0 and not na(execChainStartBar)
+        bool windowOk = execChainWindowBars == 0 or bar_index - execChainStartBar <= execChainWindowBars
+        bool ltfStill = true
+        if execChainNeedActiveLtf and not na(execChainTop) and not na(execChainBot)
+            ltfStill := execChainDir == DIR_BULL ? close >= execChainBot : close <= execChainTop
+        alive := windowOk and ltfStill
+    alive
+
+f_execChained(Zone zone) =>
+    bool ok = false
+    if f_execChainAlive() and zone.dir == execChainDir and not na(execChainStartTime) and zone.bornTime >= execChainStartTime
+        ok := true
+    if not ok
+        int rc = array.size(ltfRetests)
+        if rc > 0
+            for i = rc - 1 to 0
+                Retest ev = array.get(ltfRetests, i)
+                bool sameDir = ev.dir == zone.dir
+                bool after = zone.bornTime >= ev.eventTime
+                bool inWindow = execChainWindowBars == 0 or zone.bornChartBar - ev.chartBar <= execChainWindowBars
+                bool parentOk = not execChainNeedActiveLtf or ev.alive
+                if sameDir and after and inWindow and parentOk
+                    ok := true
+                    break
+    ok
+
 method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, int leftTime, int rightTime, int bornTime, int bornIdx) =>
     if top > bot and eng.erAllows(slot) and not eng.zoneExists(kind, dir, leftTime, top, bot)
         bool already = false
         if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
             already := true
-        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na)
+        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na, false)
+        zone.chained := f_isHtfSlot(slot) ? true : f_isExecSlot(slot) ? f_execChained(zone) : f_ltfChained(zone)
         eng.storeZone(zone)
     eng
 
@@ -756,7 +815,9 @@ method onClosedBar(Engine eng, int slot, float o, float h, float l, float c, int
         eng.detectFvgAndOb(slot)
         eng.detectIfvg(slot)
         eng.mitigateOnBar()
-    eng
+        true
+    else
+        false
 
 method htfRetestOnChart(Engine eng, int slot) =>
     bool found = false
@@ -767,7 +828,9 @@ method htfRetestOnChart(Engine eng, int slot) =>
     if zc > 0 and barstate.isconfirmed
         for i = 0 to zc - 1
             Zone zone = array.get(eng.zones, i)
-            bool active = not zone.invalidated and not zone.inverted
+            if zone.invalidated or zone.inverted
+                continue
+            bool active = true
             bool touched = high >= zone.bot and low <= zone.top
             bool afterBirth = time > zone.bornTime
             if active and touched and afterBirth
@@ -789,35 +852,6 @@ method htfRetestOnChart(Engine eng, int slot) =>
                 foundBot := zone.bot
     [found, foundDir, foundTop, foundBot]
 
-f_chainAlive() =>
-    bool alive = false
-    if useChain and chainDir != 0 and not na(chainStartBar)
-        bool windowOk = chainWindowBars == 0 or bar_index - chainStartBar <= chainWindowBars
-        bool htfStill = true
-        if chainNeedActiveHtf and not na(chainTop) and not na(chainBot)
-            htfStill := chainDir == DIR_BULL ? close >= chainBot : close <= chainTop
-        alive := windowOk and htfStill
-    alive
-
-f_ltfChained(Zone zone) =>
-    bool ok = true
-    if useChain
-        ok := false
-        if f_chainAlive() and zone.dir == chainDir and not na(chainStartTime) and zone.bornTime >= chainStartTime
-            ok := true
-        if not ok
-            int rc = array.size(retests)
-            if rc > 0
-                for i = rc - 1 to 0
-                    Retest ev = array.get(retests, i)
-                    bool sameDir = ev.dir == zone.dir
-                    bool after = zone.bornTime >= ev.eventTime
-                    bool inWindow = chainWindowBars == 0 or zone.bornChartBar - ev.chartBar <= chainWindowBars
-                    if sameDir and after and inWindow
-                        ok := true
-                        break
-    ok
-
 f_erText(Engine eng, bool slotOk, bool apply) =>
     string txt = "n/a"
     if slotOk and not na(eng.lastEr)
@@ -827,34 +861,6 @@ f_erText(Engine eng, bool slotOk, bool apply) =>
         else
             txt := txt + " off"
     txt
-
-f_execChainAlive() =>
-    bool alive = false
-    if execChainDir != 0 and not na(execChainStartBar)
-        bool windowOk = execChainWindowBars == 0 or bar_index - execChainStartBar <= execChainWindowBars
-        bool ltfStill = true
-        if execChainNeedActiveLtf and not na(execChainTop) and not na(execChainBot)
-            ltfStill := execChainDir == DIR_BULL ? close >= execChainBot : close <= execChainTop
-        alive := windowOk and ltfStill
-    alive
-
-f_execChained(Zone zone) =>
-    bool ok = false
-    if f_execChainAlive() and zone.dir == execChainDir and not na(execChainStartTime) and zone.bornTime >= execChainStartTime
-        ok := true
-    if not ok
-        int rc = array.size(ltfRetests)
-        if rc > 0
-            for i = rc - 1 to 0
-                Retest ev = array.get(ltfRetests, i)
-                bool sameDir = ev.dir == zone.dir
-                bool after = zone.bornTime >= ev.eventTime
-                bool inWindow = execChainWindowBars == 0 or zone.bornChartBar - ev.chartBar <= execChainWindowBars
-                bool parentOk = not execChainNeedActiveLtf or ev.alive
-                if sameDir and after and inWindow and parentOk
-                    ok := true
-                    break
-    ok
 
 method ltfRetestOnChart(Engine eng, int slot) =>
     bool found = false
@@ -866,7 +872,9 @@ method ltfRetestOnChart(Engine eng, int slot) =>
         for i = 0 to zc - 1
             Zone zone = array.get(eng.zones, i)
             bool active = not zone.invalidated and not zone.inverted
-            bool chainedParent = not useChain or f_ltfChained(zone)
+            if zone.invalidated or zone.inverted
+                continue
+            bool chainedParent = not useChain or zone.chained
             bool touched = high >= zone.bot and low <= zone.top
             bool afterBirth = time > zone.bornTime
             if active and chainedParent and touched and afterBirth
@@ -912,19 +920,29 @@ f_zoneVisible(Zone zone) =>
     bool structOn = not f_requireStruct(zone.slot) or zone.structureOk
     bool mitOk = not hideMitigated or not zone.mitigated
     bool invertOk = zone.kind != KIND_FVG or not zone.inverted or f_kindEnabled(zone.slot, KIND_FVG)
-    bool chainOk = f_isHtfSlot(zone.slot) or (f_isExecSlot(zone.slot) ? f_execChained(zone) : f_ltfChained(zone))
+    bool chainOk = f_isHtfSlot(zone.slot) or zone.chained
     bool fvgKeep = zone.kind != KIND_FVG or not zone.inverted
     kindOn and structOn and mitOk and chainOk and fvgKeep and invertOk
 
 method updateFixedEnd(Engine eng, int extendBars) =>
+    if not extendUntilMitigated
+        int zc = array.size(eng.zones)
+        if zc > 0
+            for i = 0 to zc - 1
+                Zone zone = array.get(eng.zones, i)
+                if na(zone.fixedEndTime)
+                    int barsPassed = bar_index - zone.bornChartBar
+                    if barsPassed > extendBars
+                        int offset = barsPassed - extendBars
+                        zone.fixedEndTime := time_close[offset]
+    eng
+
+method refreshChained(Engine eng) =>
     int zc = array.size(eng.zones)
     if zc > 0
         for i = 0 to zc - 1
             Zone zone = array.get(eng.zones, i)
-            int barsPassed = bar_index - zone.bornChartBar
-            if na(zone.fixedEndTime) and barsPassed > extendBars
-                int offset = barsPassed - extendBars
-                zone.fixedEndTime := time_close[offset]
+            zone.chained := f_isHtfSlot(zone.slot) ? true : f_isExecSlot(zone.slot) ? f_execChained(zone) : f_ltfChained(zone)
     eng
 
 method childConfirmsRetest(Engine childEng, Retest ev, bool execChild) =>
@@ -937,7 +955,7 @@ method childConfirmsRetest(Engine childEng, Retest ev, bool execChild) =>
             bool sameDir = child.dir == ev.dir
             bool after = child.bornTime >= ev.eventTime
             bool inWindow = windowBars == 0 or child.bornChartBar - ev.chartBar <= windowBars
-            bool chained = execChild ? f_execChained(child) : (not useChain or f_ltfChained(child))
+            bool chained = execChild ? child.chained : (not useChain or child.chained)
             if not confirmed and sameDir and after and inWindow and chained and f_zoneVisible(child)
                 confirmed := true
     confirmed
@@ -1113,40 +1131,46 @@ if barstate.isfirst
     ltf2Eng.initEngine()
     execEng.initEngine()
 
+bool htf1New = false
+bool htf2New = false
 if htf1Ok
     if htf1Chart and barstate.isconfirmed
-        htf1Eng.onClosedBar(SLOT_HTF1, open, high, low, close, time)
+        htf1New := htf1Eng.onClosedBar(SLOT_HTF1, open, high, low, close, time)
     else if not htf1Chart
-        htf1Eng.onClosedBar(SLOT_HTF1, htf1O, htf1H, htf1L, htf1C, htf1T)
+        htf1New := htf1Eng.onClosedBar(SLOT_HTF1, htf1O, htf1H, htf1L, htf1C, htf1T)
 
 if htf2Ok
     if htf2Chart and barstate.isconfirmed
-        htf2Eng.onClosedBar(SLOT_HTF2, open, high, low, close, time)
+        htf2New := htf2Eng.onClosedBar(SLOT_HTF2, open, high, low, close, time)
     else if not htf2Chart
-        htf2Eng.onClosedBar(SLOT_HTF2, htf2O, htf2H, htf2L, htf2C, htf2T)
+        htf2New := htf2Eng.onClosedBar(SLOT_HTF2, htf2O, htf2H, htf2L, htf2C, htf2T)
 
 if htf1Ok
     htf1Eng.mitigateOnChart()
-    [htf1Retest, htf1RetestDir, htf1RetestTop, htf1RetestBot] = htf1Eng.htfRetestOnChart(SLOT_HTF1)
-    htf1Eng.invalidateChainRetests(SLOT_HTF1)
-    if htf1Retest
-        chainDir := htf1RetestDir
-        chainStartBar := bar_index
-        chainStartTime := time
-        chainHtfSlot := SLOT_HTF1
-        chainTop := htf1RetestTop
-        chainBot := htf1RetestBot
+    if useChain
+        [htf1Retest, htf1RetestDir, htf1RetestTop, htf1RetestBot] = htf1Eng.htfRetestOnChart(SLOT_HTF1)
+        if htf1New
+            htf1Eng.invalidateChainRetests(SLOT_HTF1)
+        if htf1Retest
+            chainDir := htf1RetestDir
+            chainStartBar := bar_index
+            chainStartTime := time
+            chainHtfSlot := SLOT_HTF1
+            chainTop := htf1RetestTop
+            chainBot := htf1RetestBot
 if htf2Ok
     htf2Eng.mitigateOnChart()
-    [htf2Retest, htf2RetestDir, htf2RetestTop, htf2RetestBot] = htf2Eng.htfRetestOnChart(SLOT_HTF2)
-    htf2Eng.invalidateChainRetests(SLOT_HTF2)
-    if htf2Retest
-        chainDir := htf2RetestDir
-        chainStartBar := bar_index
-        chainStartTime := time
-        chainHtfSlot := SLOT_HTF2
-        chainTop := htf2RetestTop
-        chainBot := htf2RetestBot
+    if useChain
+        [htf2Retest, htf2RetestDir, htf2RetestTop, htf2RetestBot] = htf2Eng.htfRetestOnChart(SLOT_HTF2)
+        if htf2New
+            htf2Eng.invalidateChainRetests(SLOT_HTF2)
+        if htf2Retest
+            chainDir := htf2RetestDir
+            chainStartBar := bar_index
+            chainStartTime := time
+            chainHtfSlot := SLOT_HTF2
+            chainTop := htf2RetestTop
+            chainBot := htf2RetestBot
 
 if chainNeedActiveHtf and chainHtfSlot == SLOT_HTF1 and htf1Ok and not htf1Eng.chainZoneAlive(chainTop, chainBot)
     chainDir := 0
@@ -1160,23 +1184,26 @@ if chainNeedActiveHtf and chainHtfSlot == SLOT_HTF2 and htf2Ok and not htf2Eng.c
 if useChain and not f_chainAlive() and chainDir != 0
     chainDir := 0
 
+bool ltf1New = false
+bool ltf2New = false
 if ltf1Ok
     if ltf1Chart and barstate.isconfirmed
-        ltf1Eng.onClosedBar(SLOT_LTF1, open, high, low, close, time)
+        ltf1New := ltf1Eng.onClosedBar(SLOT_LTF1, open, high, low, close, time)
     else if not ltf1Chart
-        ltf1Eng.onClosedBar(SLOT_LTF1, ltf1O, ltf1H, ltf1L, ltf1C, ltf1T)
+        ltf1New := ltf1Eng.onClosedBar(SLOT_LTF1, ltf1O, ltf1H, ltf1L, ltf1C, ltf1T)
     ltf1Eng.mitigateOnChart()
 
 if ltf2Ok
     if ltf2Chart and barstate.isconfirmed
-        ltf2Eng.onClosedBar(SLOT_LTF2, open, high, low, close, time)
+        ltf2New := ltf2Eng.onClosedBar(SLOT_LTF2, open, high, low, close, time)
     else if not ltf2Chart
-        ltf2Eng.onClosedBar(SLOT_LTF2, ltf2O, ltf2H, ltf2L, ltf2C, ltf2T)
+        ltf2New := ltf2Eng.onClosedBar(SLOT_LTF2, ltf2O, ltf2H, ltf2L, ltf2C, ltf2T)
     ltf2Eng.mitigateOnChart()
 
-if ltf1Ok
+if ltf1Ok and execOk
     [ltf1Retest, ltf1RetestDir, ltf1RetestTop, ltf1RetestBot] = ltf1Eng.ltfRetestOnChart(SLOT_LTF1)
-    ltf1Eng.invalidateLtfRetests(SLOT_LTF1)
+    if ltf1New
+        ltf1Eng.invalidateLtfRetests(SLOT_LTF1)
     if ltf1Retest
         execChainDir := ltf1RetestDir
         execChainStartBar := bar_index
@@ -1184,9 +1211,10 @@ if ltf1Ok
         execChainLtfSlot := SLOT_LTF1
         execChainTop := ltf1RetestTop
         execChainBot := ltf1RetestBot
-if ltf2Ok
+if ltf2Ok and execOk
     [ltf2Retest, ltf2RetestDir, ltf2RetestTop, ltf2RetestBot] = ltf2Eng.ltfRetestOnChart(SLOT_LTF2)
-    ltf2Eng.invalidateLtfRetests(SLOT_LTF2)
+    if ltf2New
+        ltf2Eng.invalidateLtfRetests(SLOT_LTF2)
     if ltf2Retest
         execChainDir := ltf2RetestDir
         execChainStartBar := bar_index
@@ -1214,58 +1242,66 @@ if execOk
     execEng.mitigateOnChart()
 
 if htf1Ok
-    htf1Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
-if htf2Ok
-    htf2Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
-if ltf1Ok
-    ltf1Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
-if ltf2Ok
-    ltf2Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
-
-if htf1Ok
     htf1Eng.updateFixedEnd(htfExtendBars)
-    htf1Eng.renderEngine()
-else if array.size(htf1Eng.zones) > 0
-    int zc = array.size(htf1Eng.zones)
-    for i = 0 to zc - 1
-        Zone zone = array.get(htf1Eng.zones, i)
-        zone.deleteZoneDrawings()
-
 if htf2Ok
     htf2Eng.updateFixedEnd(htfExtendBars)
-    htf2Eng.renderEngine()
-else if array.size(htf2Eng.zones) > 0
-    int zc = array.size(htf2Eng.zones)
-    for i = 0 to zc - 1
-        Zone zone = array.get(htf2Eng.zones, i)
-        zone.deleteZoneDrawings()
-
 if ltf1Ok
     ltf1Eng.updateFixedEnd(ltfExtendBars)
-    ltf1Eng.renderEngine()
-else if array.size(ltf1Eng.zones) > 0
-    int zc = array.size(ltf1Eng.zones)
-    for i = 0 to zc - 1
-        Zone zone = array.get(ltf1Eng.zones, i)
-        zone.deleteZoneDrawings()
-
 if ltf2Ok
     ltf2Eng.updateFixedEnd(ltfExtendBars)
-    ltf2Eng.renderEngine()
-else if array.size(ltf2Eng.zones) > 0
-    int zc = array.size(ltf2Eng.zones)
-    for i = 0 to zc - 1
-        Zone zone = array.get(ltf2Eng.zones, i)
-        zone.deleteZoneDrawings()
-
 if execOk
     execEng.updateFixedEnd(execExtendBars)
-    execEng.renderEngine()
-else if array.size(execEng.zones) > 0
-    int zc = array.size(execEng.zones)
-    for i = 0 to zc - 1
-        Zone zone = array.get(execEng.zones, i)
-        zone.deleteZoneDrawings()
+
+if barstate.islast
+    if ltf1Ok
+        ltf1Eng.refreshChained()
+    if ltf2Ok
+        ltf2Eng.refreshChained()
+    if execOk
+        execEng.refreshChained()
+    if htf1Ok
+        htf1Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
+    if htf2Ok
+        htf2Eng.collapseFromRetests(retests, ltf1Eng, ltf2Eng, false)
+    if ltf1Ok
+        ltf1Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
+    if ltf2Ok
+        ltf2Eng.collapseFromRetests(ltfRetests, execEng, execEng, true)
+    if htf1Ok
+        htf1Eng.renderEngine()
+    else if array.size(htf1Eng.zones) > 0
+        int zc1 = array.size(htf1Eng.zones)
+        for i = 0 to zc1 - 1
+            Zone zone = array.get(htf1Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if htf2Ok
+        htf2Eng.renderEngine()
+    else if array.size(htf2Eng.zones) > 0
+        int zc2 = array.size(htf2Eng.zones)
+        for i = 0 to zc2 - 1
+            Zone zone = array.get(htf2Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if ltf1Ok
+        ltf1Eng.renderEngine()
+    else if array.size(ltf1Eng.zones) > 0
+        int zc3 = array.size(ltf1Eng.zones)
+        for i = 0 to zc3 - 1
+            Zone zone = array.get(ltf1Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if ltf2Ok
+        ltf2Eng.renderEngine()
+    else if array.size(ltf2Eng.zones) > 0
+        int zc4 = array.size(ltf2Eng.zones)
+        for i = 0 to zc4 - 1
+            Zone zone = array.get(ltf2Eng.zones, i)
+            zone.deleteZoneDrawings()
+    if execOk
+        execEng.renderEngine()
+    else if array.size(execEng.zones) > 0
+        int zc5 = array.size(execEng.zones)
+        for i = 0 to zc5 - 1
+            Zone zone = array.get(execEng.zones, i)
+            zone.deleteZoneDrawings()
 
 var table statusTable = table.new(position.top_right, 2, 13, bgcolor = color.new(color.black, 70), border_width = 1)
 if showStatus and barstate.islast
