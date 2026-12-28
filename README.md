@@ -12,6 +12,7 @@ Hay dos HTF (por defecto `240` y `60`), dos LTF (por defecto `15` y `5`) y una c
 - `FVG mode` = `Body-to-Body`: `bodyHigh = max(open, close)` y `bodyLow = min(open, close)`. FVG alcista si `bodyLow[0] > bodyHigh[2]`, zona `[bodyHigh[2], bodyLow[0]]`. FVG bajista si `bodyHigh[0] < bodyLow[2]`, zona `[bodyHigh[0], bodyLow[2]]`.
 - Un IFVG invierte el FVG creado con el modo seleccionado y conserva esa misma zona.
 - El borde izquierdo de la caja FVG, y de la línea si ese FVG se colapsa, es la vela que confirma el FVG. No empieza dos velas antes. El Order Block sigue empezando en la vela del OB.
+- Si esa misma vela de confirmación también crea un Order Block de la misma dirección, el FVG se dibuja con el color del OB de ese slot, un poco más claro. Un FVG sin OB, y un IFVG, conservan sus colores configurados.
 - Order Block: la última vela contraria dentro del lookback. Si hay FVG, la búsqueda empieza en la vela 1 del FVG, la anterior a la vela de desplazamiento. Si hay desplazamiento sin FVG, empieza en la vela anterior a esa vela de desplazamiento. El borde izquierdo de la caja es la vela del OB. El tiempo de confirmación, usado por el encadenamiento, es la vela que cierra el FVG o el desplazamiento.
 - IFVG: un FVG queda invertido cuando una vela posterior cierra a través de su lado lejano. El mismo rango se dibuja en la dirección nueva.
 - MSS: primer cierre a través de un swing confirmado, o un cierre en contra de la dirección de estructura previa.

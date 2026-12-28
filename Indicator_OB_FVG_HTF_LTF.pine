@@ -275,6 +275,7 @@ type Zone
     bool chained = false
     int legId = 0
     float legEq = na
+    bool obPaired = false
 
 type Engine
     array<float> o
@@ -419,6 +420,14 @@ f_borderColor(int slot, int kind, int dir) =>
     else
         zoneBorder := dir == DIR_BULL ? ltfBullIfvgBorder : ltfBearIfvgBorder
     zoneBorder
+
+f_lightenColor(color col, float factor, int extraTransp) =>
+    float mix = math.max(0.0, math.min(factor, 1.0))
+    int red = math.round(color.r(col) + (255.0 - color.r(col)) * mix)
+    int green = math.round(color.g(col) + (255.0 - color.g(col)) * mix)
+    int blue = math.round(color.b(col) + (255.0 - color.b(col)) * mix)
+    int transp = math.max(0, math.min(95, math.round(color.t(col)) + extraTransp))
+    color.rgb(red, green, blue, transp)
 
 f_kindEnabled(int slot, int kind) =>
     bool htf = f_isHtfSlot(slot)
@@ -726,12 +735,22 @@ f_execChained(Zone zone) =>
                     break
     ok
 
+method markFvgPaired(Engine eng, int dir, int bornIdx) =>
+    int zc = array.size(eng.zones)
+    if zc > 0
+        for i = zc - 1 to 0
+            Zone zone = array.get(eng.zones, i)
+            if zone.kind == KIND_FVG and zone.dir == dir and zone.bornIdx == bornIdx
+                zone.obPaired := true
+                break
+    eng
+
 method addZone(Engine eng, int slot, int kind, int dir, float top, float bot, int leftTime, int rightTime, int bornTime, int bornIdx) =>
     if top > bot and eng.erAllows(slot) and not eng.zoneExists(kind, dir, leftTime, top, bot)
         bool already = false
         if not na(eng.lastStructIdx) and eng.lastStructDir == dir and bornIdx - eng.lastStructIdx <= structureWindow and bornIdx >= eng.lastStructIdx
             already := true
-        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na, false, 0, na)
+        Zone zone = Zone.new(kind, dir, slot, top, bot, leftTime, rightTime, bornTime, bornIdx, bar_index, time, false, na, na, false, false, already, already ? eng.lastStructKind : 0, na, na, na, false, na, na, na, na, false, 0, na, false)
         zone.chained := f_isHtfSlot(slot) ? true : f_isExecSlot(slot) ? f_execChained(zone) : f_ltfChained(zone)
         zone.legId := eng.legId
         zone.legEq := eng.legEq
@@ -760,11 +779,13 @@ method detectFvgAndOb(Engine eng, int slot) =>
             eng.addZone(slot, KIND_FVG, DIR_BULL, bullGapTop, bullGapBot, t0, t0, t0, n - 1)
             int obIdx = eng.findOpposingOb(DIR_BULL, n - 3)
             if obIdx >= 0
+                eng.markFvgPaired(DIR_BULL, n - 1)
                 eng.addZone(slot, KIND_OB, DIR_BULL, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
         if bearFvg
             eng.addZone(slot, KIND_FVG, DIR_BEAR, bearGapTop, bearGapBot, t0, t0, t0, n - 1)
             int obIdx = eng.findOpposingOb(DIR_BEAR, n - 3)
             if obIdx >= 0
+                eng.markFvgPaired(DIR_BEAR, n - 1)
                 eng.addZone(slot, KIND_OB, DIR_BEAR, array.get(eng.h, obIdx), array.get(eng.l, obIdx), array.get(eng.t, obIdx), array.get(eng.t, obIdx), t0, n - 1)
         float c0 = array.get(eng.c, n - 1)
         float o0 = array.get(eng.o, n - 1)
@@ -1085,6 +1106,9 @@ method drawZone(Zone zone, int drawnCount) =>
     else
         color zoneFill = f_fillColor(zone.slot, zone.kind, zone.dir)
         color zoneBorder = f_borderColor(zone.slot, zone.kind, zone.dir)
+        if zone.kind == KIND_FVG and zone.obPaired
+            zoneFill := f_lightenColor(f_fillColor(zone.slot, KIND_OB, zone.dir), 0.30, 8)
+            zoneBorder := f_lightenColor(f_borderColor(zone.slot, KIND_OB, zone.dir), 0.30, 0)
         int borderWidth = f_isHtfSlot(zone.slot) ? htfBorderWidth : f_isExecSlot(zone.slot) ? execBorderWidth : ltfBorderWidth
         string boxBorderStyle = f_borderStyle(borderStyleName)
         int extendBars = f_isHtfSlot(zone.slot) ? htfExtendBars : f_isExecSlot(zone.slot) ? execExtendBars : ltfExtendBars
